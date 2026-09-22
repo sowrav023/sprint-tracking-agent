@@ -14,24 +14,52 @@ class MessageQueue:
 
     QUEUE_FILE_NAME = "slack_message_queue.json"
 
-    def __init__(self, persistence_dir: Optional[str] = None):
+    def __init__(
+        self,
+        persistence_dir: Optional[str] = None,
+    ):
         """Initialize queue."""
-        self._queue: Deque[Dict[str, Any]] = deque()
 
-        self.persistence_dir = str(persistence_dir) if persistence_dir else None
-        self.queue_file: Optional[Path] = None
+        self._queue: Deque[
+            Dict[str, Any]
+        ] = deque()
+
+        self.persistence_dir = (
+            str(persistence_dir)
+            if persistence_dir
+            else None
+        )
+
+        self.queue_file: Optional[
+            Path
+        ] = None
 
         if self.persistence_dir:
-            persistence_path = Path(self.persistence_dir)
-            persistence_path.mkdir(parents=True, exist_ok=True)
 
-            self.queue_file = persistence_path / self.QUEUE_FILE_NAME
+            persistence_path = Path(
+                self.persistence_dir
+            )
+
+            persistence_path.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
+
+            self.queue_file = (
+                persistence_path
+                / self.QUEUE_FILE_NAME
+            )
+
             self.load_from_disk()
 
     def __len__(self) -> int:
+        """Return queue length."""
         return len(self._queue)
 
-    def __iter__(self) -> Iterator[Dict[str, Any]]:
+    def __iter__(
+        self,
+    ) -> Iterator[Dict[str, Any]]:
+        """Iterate queue."""
         return iter(self._queue)
 
     def size(self) -> int:
@@ -46,21 +74,34 @@ class MessageQueue:
         """
         Sort queue by priority.
 
-        Higher priority number = higher priority.
-        Older messages first for same priority.
+        Higher priority number
+        = higher priority.
+
+        Older messages first
+        for same priority.
         """
+
         sorted_items = sorted(
             self._queue,
             key=lambda msg: (
-                -msg.get("priority", 5),
-                msg.get("queued_at", ""),
+                -msg.get(
+                    "priority",
+                    5,
+                ),
+                msg.get(
+                    "queued_at",
+                    "",
+                ),
             ),
         )
 
-        self._queue = deque(sorted_items)
+        self._queue = deque(
+            sorted_items
+        )
 
     def _persist(self) -> None:
-        """Persist queue to disk if enabled."""
+        """Persist queue to disk."""
+
         if self.queue_file:
             self.save_to_disk()
 
@@ -68,7 +109,9 @@ class MessageQueue:
         self,
         channel: str,
         text: str,
-        blocks: Optional[List[Dict[str, Any]]] = None,
+        blocks: Optional[
+            List[Dict[str, Any]]
+        ] = None,
         priority: int = 5,
         thread_ts: Optional[str] = None,
         reply_broadcast: bool = False,
@@ -81,31 +124,46 @@ class MessageQueue:
             "blocks": blocks or [],
             "priority": priority,
             "thread_ts": thread_ts,
-            "reply_broadcast": reply_broadcast,
+            "reply_broadcast": (
+                reply_broadcast
+            ),
             "retry_count": 0,
-            "queued_at": datetime.now(UTC).isoformat(),
+            "status": "queued",
+            "queued_at": (
+                datetime.now(UTC)
+                .isoformat()
+            ),
         }
 
         self._queue.append(message)
 
         self._sort()
+
         self._persist()
 
         return True
 
-    def dequeue(self) -> Optional[Dict[str, Any]]:
+    def dequeue(
+        self,
+    ) -> Optional[Dict[str, Any]]:
         """Remove and return next message."""
+
         if not self._queue:
             return None
 
-        message = self._queue.popleft()
+        message = (
+            self._queue.popleft()
+        )
 
         self._persist()
 
         return message
 
-    def peek(self) -> Optional[Dict[str, Any]]:
+    def peek(
+        self,
+    ) -> Optional[Dict[str, Any]]:
         """Peek at next message."""
+
         if not self._queue:
             return None
 
@@ -113,22 +171,37 @@ class MessageQueue:
 
     def clear(self) -> None:
         """Clear queue."""
+
         self._queue.clear()
+
         self._persist()
 
-    def get_all_messages(self) -> List[Dict[str, Any]]:
+    def get_all_messages(
+        self,
+    ) -> List[Dict[str, Any]]:
         """Get all messages."""
+
         return list(self._queue)
 
-    def remove_message(self, target_message: Dict[str, Any]) -> bool:
+    def remove_message(
+        self,
+        target_message: Dict[str, Any],
+    ) -> bool:
         """Remove specific message."""
+
         items = list(self._queue)
 
-        for index, message in enumerate(items):
+        for index, message in enumerate(
+            items
+        ):
+
             if message == target_message:
+
                 del items[index]
 
-                self._queue = deque(items)
+                self._queue = deque(
+                    items
+                )
 
                 self._persist()
 
@@ -136,41 +209,104 @@ class MessageQueue:
 
         return False
 
-    def get_statistics(self) -> Dict[str, Any]:
-        """Return queue statistics."""
+    def get_statistics(
+        self,
+    ) -> Dict[str, Any]:
+        """Get queue statistics."""
 
-        if not self._queue:
-            return {
-                "total_messages": 0,
-                "channels": {},
-                "priorities": {},
-                "average_priority": 0,
-                "max_priority": 0,
-                "min_priority": 0,
-            }
+        by_channel: Dict[
+            str,
+            int,
+        ] = {}
 
-        channels: Dict[str, int] = {}
-        priorities: Dict[int, int] = {}
-
-        priority_values: List[int] = []
+        priorities: List[int] = []
 
         for message in self._queue:
-            channel = message.get("channel")
-            priority = message.get("priority", 5)
 
-            channels[channel] = channels.get(channel, 0) + 1
+            channel = message.get(
+                "channel",
+                "unknown",
+            )
 
-            priorities[priority] = priorities.get(priority, 0) + 1
+            by_channel[channel] = (
+                by_channel.get(
+                    channel,
+                    0,
+                )
+                + 1
+            )
 
-            priority_values.append(priority)
+            priorities.append(
+                message.get(
+                    "priority",
+                    0,
+                )
+            )
+
+        total_messages = len(
+            self._queue
+        )
+
+        average_priority = (
+            sum(priorities)
+            / total_messages
+            if total_messages > 0
+            else 0
+        )
+
+        max_priority = (
+            max(priorities)
+            if priorities
+            else 0
+        )
+
+        min_priority = (
+            min(priorities)
+            if priorities
+            else 0
+        )
 
         return {
-            "total_messages": len(self._queue),
-            "channels": channels,
-            "priorities": priorities,
-            "average_priority": sum(priority_values) / len(priority_values),
-            "max_priority": max(priority_values),
-            "min_priority": min(priority_values),
+            "total_messages": (
+                total_messages
+            ),
+
+            "queued_messages": sum(
+                1
+                for message
+                in self._queue
+                if message.get(
+                    "status",
+                    "queued",
+                )
+                == "queued"
+            ),
+
+            "failed_messages": sum(
+                1
+                for message
+                in self._queue
+                if message.get(
+                    "status"
+                )
+                == "failed"
+            ),
+
+            "average_priority": (
+                average_priority
+            ),
+
+            "max_priority": (
+                max_priority
+            ),
+
+            "min_priority": (
+                min_priority
+            ),
+
+            "by_channel": (
+                by_channel
+            ),
         }
 
     def get_messages_by_channel(
@@ -178,10 +314,15 @@ class MessageQueue:
         channel: str,
     ) -> List[Dict[str, Any]]:
         """Filter messages by channel."""
+
         return [
             message
-            for message in self._queue
-            if message.get("channel") == channel
+            for message
+            in self._queue
+            if message.get(
+                "channel"
+            )
+            == channel
         ]
 
     def get_messages_by_priority(
@@ -189,10 +330,16 @@ class MessageQueue:
         min_priority: int = 1,
     ) -> List[Dict[str, Any]]:
         """Filter messages by priority."""
+
         return [
             message
-            for message in self._queue
-            if message.get("priority", 0) >= min_priority
+            for message
+            in self._queue
+            if message.get(
+                "priority",
+                0,
+            )
+            >= min_priority
         ]
 
     def retry_failed_message(
@@ -200,24 +347,46 @@ class MessageQueue:
         message: Dict[str, Any],
         retry_count: int = 0,
     ) -> bool:
-        """Retry failed message with boosted priority."""
+        """Retry failed message."""
 
-        original_priority = message.get("priority", 5)
+        original_priority = (
+            message.get(
+                "priority",
+                5,
+            )
+        )
 
-        # tests expect:
-        # 5 + (2 * retry_count)
-        new_priority = original_priority + (retry_count * 2)
+        # Tests expect:
+        # priority + (2 * retry_count)
+
+        new_priority = (
+            original_priority
+            + (
+                retry_count * 2
+            )
+        )
 
         retried_message = {
             **message,
-            "priority": new_priority,
-            "retry_count": retry_count,
-            "queued_at": datetime.now(UTC).isoformat(),
+            "priority": (
+                new_priority
+            ),
+            "retry_count": (
+                retry_count
+            ),
+            "status": "queued",
+            "queued_at": (
+                datetime.now(UTC)
+                .isoformat()
+            ),
         }
 
-        self._queue.append(retried_message)
+        self._queue.append(
+            retried_message
+        )
 
         self._sort()
+
         self._persist()
 
         return True
@@ -228,10 +397,24 @@ class MessageQueue:
         if not self.queue_file:
             return False
 
-        with open(self.queue_file, "w", encoding="utf-8") as file:
-            json.dump(list(self._queue), file, indent=2)
+        try:
 
-        return True
+            with open(
+                self.queue_file,
+                "w",
+                encoding="utf-8",
+            ) as file:
+
+                json.dump(
+                    list(self._queue),
+                    file,
+                    indent=2,
+                )
+
+            return True
+
+        except Exception:
+            return False
 
     def load_from_disk(self) -> bool:
         """Load queue from disk."""
@@ -243,15 +426,27 @@ class MessageQueue:
             return False
 
         try:
-            with open(self.queue_file, "r", encoding="utf-8") as file:
-                data = json.load(file)
 
-            self._queue = deque(data)
+            with open(
+                self.queue_file,
+                "r",
+                encoding="utf-8",
+            ) as file:
+
+                data = json.load(
+                    file
+                )
+
+            self._queue = deque(
+                data
+            )
 
             self._sort()
 
             return True
 
         except Exception:
+
             self._queue = deque()
+
             return False

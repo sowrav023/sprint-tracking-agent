@@ -7,6 +7,7 @@ from typing import Any, Dict, List, Optional
 
 import requests
 
+from datetime import datetime, UTC
 from src.logger import get_logger
 from src.slack_integration.message_queue import MessageQueue
 
@@ -64,7 +65,7 @@ class SlackClient:
                 "Slack token must be a non-empty string"
             )
 
-        self.token = token
+        self.token = token.strip()
 
         self.timeout = timeout
 
@@ -74,7 +75,7 @@ class SlackClient:
 
         self.headers = {
             "Authorization": (
-                f"Bearer {token}"
+                f"Bearer {self.token}"
             ),
             "Content-Type": (
                 "application/json; charset=utf-8"
@@ -114,6 +115,7 @@ class SlackClient:
     ) -> Dict[str, Any]:
         """Handle Slack API response."""
 
+        # Rate limiting
         if response.status_code == 429:
 
             retry_after = int(
@@ -128,6 +130,7 @@ class SlackClient:
                 retry_after,
             )
 
+        # Auth failures
         if response.status_code in (
             401,
             403,
@@ -136,15 +139,9 @@ class SlackClient:
                 "invalid_auth"
             )
 
-        if response.status_code >= 400:
-
-            raise SlackAPIError(
-                "Slack API request failed "
-                f"with status "
-                f"{response.status_code}"
-            )
-
+        # Parse JSON
         try:
+
             data = response.json()
 
         except Exception as exc:
@@ -153,36 +150,32 @@ class SlackClient:
                 f"Invalid JSON response: {exc}"
             ) from exc
 
-        if (
-            "ok" not in data
-            and "success" in data
-        ):
-            data["ok"] = data["success"]
-
-        if endpoint == "auth.test":
-            return data
-
-        if (
-            data.get("ok") is False
-            and data.get("error")
-            in (
-                "invalid_auth",
-                "not_authed",
-                "account_inactive",
-            )
-        ):
-            raise SlackAuthError(
-                data["error"]
-            )
-
-        if not data.get("ok", True):
+        # HTTP failures
+        if response.status_code >= 400:
 
             raise SlackAPIError(
                 data.get(
                     "error",
-                    "unknown_error",
+                    f"HTTP {response.status_code}",
                 )
             )
+
+        # Slack logical errors
+        if not data.get("ok", False):
+
+            error = data.get(
+                "error",
+                "unknown_error",
+            )
+
+            if error in (
+                "invalid_auth",
+                "not_authed",
+                "account_inactive",
+            ):
+                raise SlackAuthError(error)
+
+            raise SlackAPIError(error)
 
         return self._normalize_success(
             data
@@ -193,7 +186,7 @@ class SlackClient:
         endpoint: str,
         payload: Dict[str, Any],
     ) -> Dict[str, Any]:
-        """Make Slack API request."""
+        """Make Slack API POST request."""
 
         try:
 
@@ -205,14 +198,19 @@ class SlackClient:
             )
 
             return self._handle_response(
-                response,
-                endpoint,
+                response=response,
+                endpoint=endpoint,
             )
 
         except requests.RequestException as exc:
 
+            message = str(exc).replace(
+                self.token,
+                "[REDACTED]",
+            )
+
             raise SlackAPIError(
-                str(exc)
+                message
             ) from exc
 
     def _post_message_internal(
@@ -294,6 +292,11 @@ class SlackClient:
                 ):
                     raise
 
+                logger.warning(
+                    "Retrying Slack request",
+                    attempt=attempt + 1,
+                )
+
                 time.sleep(delay)
 
                 delay = min(
@@ -339,10 +342,75 @@ class SlackClient:
     ) -> Dict[str, Any]:
         """Get Slack channel info."""
 
-        data = self._request(
-            "conversations.info",
-            {"channel": channel},
-        )
+        try:
+
+            response = requests.get(
+                f"{self.BASE_URL}/conversations.info",
+                headers=self.headers,
+                params={
+                    "channel": channel,
+                },
+                timeout=self.timeout,
+            )
+
+        except requests.RequestException as exc:
+
+            message = str(exc).replace(
+                self.token,
+                "[REDACTED]",
+            )
+
+            raise SlackAPIError(
+                message
+            ) from exc
+
+        if response.status_code == 429:
+
+            retry_after = int(
+                response.headers.get(
+                    "Retry-After",
+                    1,
+                )
+            )
+
+            raise SlackRateLimitError(
+                "Rate limited",
+                retry_after,
+            )
+
+        if response.status_code in (
+            401,
+            403,
+        ):
+            raise SlackAuthError(
+                "invalid_auth"
+            )
+
+        try:
+
+            data = response.json()
+
+        except Exception as exc:
+
+            raise SlackAPIError(
+                f"Invalid JSON response: {exc}"
+            ) from exc
+
+        if not data.get("ok", False):
+
+            error = data.get(
+                "error",
+                "unknown_error",
+            )
+
+            if error in (
+                "invalid_auth",
+                "not_authed",
+                "account_inactive",
+            ):
+                raise SlackAuthError(error)
+
+            raise SlackAPIError(error)
 
         channel_data = data.get(
             "channel",
@@ -351,17 +419,19 @@ class SlackClient:
 
         return {
             "success": True,
-            "channel_id": (
-                channel_data.get("id")
+            "channel_id": channel_data.get(
+                "id"
             ),
-            "channel_name": (
-                channel_data.get("name")
+            "channel_name": channel_data.get(
+                "name"
             ),
-            "is_private": (
-                channel_data.get(
-                    "is_private",
-                    False,
-                )
+            "is_private": channel_data.get(
+                "is_private",
+                False,
+            ),
+            "is_archived": channel_data.get(
+                "is_archived",
+                False,
             ),
             "raw": channel_data,
         }
@@ -373,14 +443,22 @@ class SlackClient:
 
         try:
 
-            result = self._request(
-                "auth.test",
-                {},
+            response = requests.get(
+                f"{self.BASE_URL}/auth.test",
+                headers=self.headers,
+                timeout=self.timeout,
             )
 
-            return result.get(
-                "ok",
-                False,
+            if response.status_code in (
+                401,
+                403,
+            ):
+                return False
+
+            data = response.json()
+
+            return bool(
+                data.get("ok", False)
             )
 
         except Exception:
@@ -419,9 +497,7 @@ class SlackClient:
 
         failed = 0
 
-        while len(
-            self.message_queue
-        ) > 0:
+        while True:
 
             message = (
                 self.message_queue.dequeue()
@@ -433,18 +509,19 @@ class SlackClient:
             try:
 
                 self.post_message(
-                    channel=message[
-                        "channel"
-                    ],
+                    channel=message.get(
+                        "channel",
+                        "",
+                    ),
                     text=message.get(
                         "text",
                         "",
                     ),
                     blocks=message.get(
-                        "blocks"
+                        "blocks",
                     ),
                     thread_ts=message.get(
-                        "thread_ts"
+                        "thread_ts",
                     ),
                     reply_broadcast=message.get(
                         "reply_broadcast",
@@ -458,11 +535,18 @@ class SlackClient:
 
                 failed += 1
 
-                raise
+                return {
+                    "successful_count": successful,
+                    "failed_count": failed,
+                }
 
             except SlackAPIError:
 
                 failed += 1
+
+                logger.exception(
+                    "Failed queued message"
+                )
 
         return {
             "successful_count": successful,

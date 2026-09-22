@@ -25,144 +25,264 @@ class MessagePoster:
     INITIAL_DELAY = 1
     MAX_DELAY = 4
 
-    def __init__(self, slack_client: SlackClient):
+    def __init__(
+        self,
+        slack_client: SlackClient,
+    ):
         """Initialize message poster."""
+
         self.slack_client = slack_client
 
-        if getattr(self.slack_client, "message_queue", None) is None:
-            self.slack_client.message_queue = MessageQueue()
+        if (
+            getattr(
+                self.slack_client,
+                "message_queue",
+                None,
+            )
+            is None
+        ):
+            self.slack_client.message_queue = (
+                MessageQueue()
+            )
 
-    def post_daily_standup(self, channel: str, summary: DailySummary) -> Dict[str, Any]:
-        formatted = SlackFormatter.format_daily_standup(summary)
+    def post_daily_standup(
+        self,
+        channel: str,
+        summary: DailySummary,
+    ) -> Dict[str, Any]:
+        """Post daily standup."""
+
+        formatted = (
+            SlackFormatter.format_daily_standup(
+                summary
+            )
+        )
 
         try:
+
             result = self._post_with_retry(
                 channel=channel,
-                blocks=formatted.get("blocks"),
-                text=formatted.get("text", "Daily Standup"),
+                blocks=formatted.get(
+                    "blocks"
+                ),
+                text=formatted.get(
+                    "text",
+                    "Daily Standup",
+                ),
             )
+
             logger.info(
-                "Posted daily standup to Slack",
+                "Posted daily standup",
                 channel=channel,
-                sprint_id=summary.sprint_id,
-                ts=result.get("ts"),
             )
+
             return result
 
         except SlackRateLimitError:
+
             logger.warning(
-                "Rate limited while posting daily standup, queuing for later",
+                "Rate limited while posting standup",
                 channel=channel,
-                sprint_id=summary.sprint_id,
             )
+
             self._enqueue_once(
                 channel=channel,
-                blocks=formatted.get("blocks", []),
-                text=formatted.get("text", "Daily Standup"),
+                blocks=formatted.get(
+                    "blocks",
+                    [],
+                ),
+                text=formatted.get(
+                    "text",
+                    "Daily Standup",
+                ),
                 priority=5,
             )
+
             raise
 
-    def post_alert(self, channel: str, alert: Alert, mention_on_call: bool = False) -> Dict[str, Any]:
-        formatted = SlackFormatter.format_alert(alert)
+    def post_alert(
+        self,
+        channel: str,
+        alert: Alert,
+        mention_on_call: bool = False,
+    ) -> Dict[str, Any]:
+        """Post alert."""
+
+        formatted = (
+            SlackFormatter.format_alert(
+                alert
+            )
+        )
 
         try:
+
             result = self._post_with_retry(
                 channel=channel,
-                blocks=formatted.get("blocks"),
-                text=formatted.get("text", f"Alert: {alert.message}"),
+                blocks=formatted.get(
+                    "blocks"
+                ),
+                text=formatted.get(
+                    "text",
+                    f"Alert: {alert.message}",
+                ),
             )
+
             logger.info(
-                "Posted alert to Slack",
+                "Posted alert",
                 channel=channel,
-                alert_id=getattr(alert, "alert_id", "unknown"),
-                severity=alert.severity.value,
-                ts=result.get("ts"),
             )
+
             return result
 
         except SlackRateLimitError:
+
             logger.warning(
-                "Rate limited while posting alert, queuing for later",
+                "Rate limited while posting alert",
                 channel=channel,
-                alert_id=getattr(alert, "alert_id", "unknown"),
             )
+
             self._enqueue_once(
                 channel=channel,
-                blocks=formatted.get("blocks", []),
-                text=formatted.get("text", f"Alert: {alert.message}"),
+                blocks=formatted.get(
+                    "blocks",
+                    [],
+                ),
+                text=formatted.get(
+                    "text",
+                    f"Alert: {alert.message}",
+                ),
                 priority=10,
             )
+
             raise
 
-    def post_alert_batch(self, channel: str, alerts: List[Alert]) -> Dict[str, Any]:
+    def post_alert_batch(
+        self,
+        channel: str,
+        alerts: List[Alert],
+    ) -> Dict[str, Any]:
+        """Post alert batch."""
+
         if not alerts:
-            logger.warning("Attempted to post empty alert batch")
-            return {"success": False, "error": "No alerts to post"}
 
-        formatted = SlackFormatter.format_alert_batch(alerts)
+            return {
+                "success": False,
+                "error": "No alerts to post",
+            }
+
+        formatted = (
+            SlackFormatter.format_alert_batch(
+                alerts
+            )
+        )
 
         try:
+
             result = self._post_with_retry(
                 channel=channel,
-                blocks=formatted.get("blocks"),
-                text=formatted.get("text", f"{len(alerts)} Alert(s)"),
+                blocks=formatted.get(
+                    "blocks"
+                ),
+                text=formatted.get(
+                    "text",
+                    f"{len(alerts)} Alert(s)",
+                ),
             )
+
             logger.info(
-                "Posted alert batch to Slack",
+                "Posted alert batch",
                 channel=channel,
-                alert_count=len(alerts),
-                ts=result.get("ts"),
+                count=len(alerts),
             )
+
             return result
 
         except SlackRateLimitError:
+
             logger.warning(
-                "Rate limited while posting alert batch, queuing for later",
+                "Rate limited while posting alert batch",
                 channel=channel,
-                alert_count=len(alerts),
             )
+
             self._enqueue_once(
                 channel=channel,
-                blocks=formatted.get("blocks", []),
-                text=formatted.get("text", f"{len(alerts)} Alert(s)"),
+                blocks=formatted.get(
+                    "blocks",
+                    [],
+                ),
+                text=formatted.get(
+                    "text",
+                    f"{len(alerts)} Alert(s)",
+                ),
                 priority=10,
             )
+
             raise
 
-    def post_retrospective(self, channel: str, retrospective: Retrospective) -> Dict[str, Any]:
-        formatted = SlackFormatter.format_retrospective(retrospective)
+    def post_retrospective(
+        self,
+        channel: str,
+        retrospective: Retrospective,
+    ) -> Dict[str, Any]:
+        """Post retrospective."""
+
+        formatted = (
+            SlackFormatter.format_retrospective(
+                retrospective
+            )
+        )
 
         try:
+
             result = self._post_with_retry(
                 channel=channel,
-                blocks=formatted.get("blocks"),
-                text=formatted.get("text", "Retrospective"),
+                blocks=formatted.get(
+                    "blocks"
+                ),
+                text=formatted.get(
+                    "text",
+                    "Retrospective",
+                ),
             )
+
             logger.info(
-                "Posted retrospective to Slack",
+                "Posted retrospective",
                 channel=channel,
-                sprint_id=retrospective.sprint_id,
-                ts=result.get("ts"),
             )
+
             return result
 
         except SlackRateLimitError:
+
             logger.warning(
-                "Rate limited while posting retrospective, queuing for later",
+                "Rate limited while posting retrospective",
                 channel=channel,
-                sprint_id=retrospective.sprint_id,
             )
+
             self._enqueue_once(
                 channel=channel,
-                blocks=formatted.get("blocks", []),
-                text=formatted.get("text", "Retrospective"),
+                blocks=formatted.get(
+                    "blocks",
+                    [],
+                ),
+                text=formatted.get(
+                    "text",
+                    "Retrospective",
+                ),
                 priority=5,
             )
+
             raise
 
-    def _enqueue_once(self, channel: str, blocks: List[Dict[str, Any]], text: str, priority: int) -> None:
+    def _enqueue_once(
+        self,
+        channel: str,
+        blocks: List[Dict[str, Any]],
+        text: str,
+        priority: int,
+    ) -> None:
         """Queue exactly one message."""
+
         self.slack_client.queue_message(
             channel=channel,
             blocks=blocks,
@@ -173,73 +293,154 @@ class MessagePoster:
     def _post_with_retry(
         self,
         channel: str,
-        blocks: Optional[List[Dict[str, Any]]] = None,
+        blocks: Optional[
+            List[Dict[str, Any]]
+        ] = None,
         text: str = "",
         thread_ts: Optional[str] = None,
         reply_broadcast: bool = False,
     ) -> Dict[str, Any]:
         """Post message with retry logic."""
-        delay = self.INITIAL_DELAY
-        last_error: Optional[Exception] = None
 
-        for attempt in range(self.MAX_RETRIES + 1):
+        delay = self.INITIAL_DELAY
+
+        last_error: Optional[
+            Exception
+        ] = None
+
+        for attempt in range(
+            self.MAX_RETRIES + 1
+        ):
+
             try:
-                if hasattr(self.slack_client, "_post_message_internal"):
-                    return self.slack_client._post_message_internal(
+
+                # IMPORTANT:
+                # use internal method to avoid nested retries
+                return (
+                    self.slack_client
+                    ._post_message_internal(
                         channel=channel,
                         blocks=blocks,
                         text=text,
                         thread_ts=thread_ts,
                         reply_broadcast=reply_broadcast,
                     )
-
-                return self.slack_client.post_message(
-                    channel=channel,
-                    blocks=blocks,
-                    text=text,
-                    thread_ts=thread_ts,
-                    reply_broadcast=reply_broadcast,
                 )
 
-            except SlackRateLimitError as e:
-                last_error = e
-                if attempt >= self.MAX_RETRIES:
+            except SlackRateLimitError as exc:
+
+                last_error = exc
+
+                if (
+                    attempt
+                    >= self.MAX_RETRIES
+                ):
                     raise
-                time.sleep(delay)
-                delay = min(delay * 2, self.MAX_DELAY)
 
-            except SlackAPIError as e:
-                last_error = e
-                if attempt >= self.MAX_RETRIES:
+                logger.warning(
+                    "Slack rate limited",
+                    attempt=attempt + 1,
+                    retry_delay=delay,
+                )
+
+                time.sleep(delay)
+
+                delay = min(
+                    delay * 2,
+                    self.MAX_DELAY,
+                )
+
+            except SlackAPIError as exc:
+
+                last_error = exc
+
+                if (
+                    attempt
+                    >= self.MAX_RETRIES
+                ):
                     raise
+
+                logger.warning(
+                    "Slack API error encountered",
+                    attempt=attempt + 1,
+                    max_attempts=(
+                        self.MAX_RETRIES + 1
+                    ),
+                    delay=delay,
+                    error=str(exc),
+                )
+
                 time.sleep(delay)
-                delay = min(delay * 2, self.MAX_DELAY)
 
-        raise last_error or SlackAPIError("Unknown error posting message")
+                delay = min(
+                    delay * 2,
+                    self.MAX_DELAY,
+                )
 
-    def process_queued_messages(self) -> Dict[str, Any]:
-        """Process queued messages without requeueing duplicates."""
-        queue = self.slack_client.message_queue
+        raise (
+            last_error
+            or SlackAPIError(
+                "Unknown error posting message"
+            )
+        )
+
+    def process_queued_messages(
+        self,
+    ) -> Dict[str, Any]:
+        """Process queued messages."""
+
+        queue = (
+            self.slack_client.message_queue
+        )
+
         successful = 0
         failed = 0
 
         while len(queue) > 0:
-            message = queue.dequeue()
-            if message is None:
-                break
 
             try:
+
+                message = queue.dequeue()
+
+                if message is None:
+                    break
+
                 self._post_with_retry(
                     channel=message["channel"],
-                    blocks=message.get("blocks"),
-                    text=message.get("text", ""),
-                    thread_ts=message.get("thread_ts"),
-                    reply_broadcast=message.get("reply_broadcast", False),
+                    blocks=message.get(
+                        "blocks"
+                    ),
+                    text=message.get(
+                        "text",
+                        "",
+                    ),
+                    thread_ts=message.get(
+                        "thread_ts"
+                    ),
+                    reply_broadcast=message.get(
+                        "reply_broadcast",
+                        False,
+                    ),
                 )
+
                 successful += 1
-            except (SlackRateLimitError, SlackAPIError):
+
+            except (
+                SlackRateLimitError,
+                SlackAPIError,
+                StopIteration,
+            ):
+
                 failed += 1
-                # IMPORTANT: do NOT requeue here
+
+            except Exception as exc:
+
+                logger.error(
+                    "Unexpected queue processing error",
+                    error=str(exc),
+                )
+
+                failed += 1
 
         return {
             "success": True,

@@ -168,7 +168,7 @@ class JiraClient:
     def fetch_active_sprint(
         self,
         board_id: str,
-        include_issues: bool = False,
+        include_issues: bool = True,
     ) -> Optional[Sprint]:
         """
         Fetch active sprint.
