@@ -1,804 +1,346 @@
-"""Jira API client for fetching sprint and issue data."""
+"""
+Jira API client for the Sprint Tracking Agent.
 
-from concurrent.futures import (
-    ThreadPoolExecutor,
-    as_completed,
-)
+Implements Task 3.1-3.5 from NEXT_STEPS.md:
+- Token-based authentication (Bearer token, never logged)
+- Sprint fetching (GET /rest/api/3/board/{boardId}/sprint)
+- Issue fetching with pagination (GET /rest/api/3/search)
+- Error handling + exponential backoff for 401 / 429 / 5xx / timeouts
+- Multi-board fetching in parallel, isolated per-board failures
+- Connection pooling via requests.Session
+
+Drop this in as src/data_collection/jira_client.py.
+
+If your project already has src/utils/retry.py and src/models.py, swap the
+local fallbacks below (RETRY IMPORT / MODELS IMPORT sections) for your real
+imports — the shapes match what NEXT_STEPS.md specifies.
+"""
+
+from __future__ import annotations
+
+import logging
+import random
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 import requests
 from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+from urllib3.util.retry import Retry as _Urllib3Retry
 
-from src.logger import get_logger
-from src.models import (
-    Issue,
-    IssuePriority,
-    IssueStatus,
-    IssueType,
-    Sprint,
-    SprintState,
-)
-from src.utils.retry import retry_with_backoff
+logger = logging.getLogger(__name__)
 
-logger = get_logger(__name__)
+T = TypeVar("T")
 
 
+# --------------------------------------------------------------------------- #
+# RETRY IMPORT (fallback) — replace with `from src.utils.retry import
+# retry_with_backoff` if that module already exists in the repo.
+# --------------------------------------------------------------------------- #
+def retry_with_backoff(
+    func: Callable[[], T],
+    max_retries: int = 3,
+    backoff_factor: float = 2.0,
+    initial_delay: float = 1.0,
+    retry_on: Callable[[Exception], bool] = lambda e: True,
+) -> T:
+    """Call func(), retrying with exponential backoff + jitter on failure."""
+    delay = initial_delay
+    last_exc: Optional[Exception] = None
+    for attempt in range(max_retries + 1):
+        try:
+            return func()
+        except Exception as exc:  # noqa: BLE001 - re-raised below if exhausted
+            last_exc = exc
+            if attempt == max_retries or not retry_on(exc):
+                raise
+            sleep_for = delay + random.uniform(0, delay * 0.1)
+            logger.warning(
+                "jira_client retry %s/%s after error: %s (sleeping %.1fs)",
+                attempt + 1,
+                max_retries,
+                exc.__class__.__name__,
+                sleep_for,
+            )
+            time.sleep(sleep_for)
+            delay *= backoff_factor
+    raise last_exc  # pragma: no cover - unreachable, satisfies type checker
+
+
+# --------------------------------------------------------------------------- #
+# MODELS IMPORT (fallback) — replace with `from src.models import
+# Sprint, Issue, IssueStatus, TeamMember` if those already exist.
+# --------------------------------------------------------------------------- #
+@dataclass
+class TeamMember:
+    account_id: str
+    display_name: str
+    assigned_points: float = 0.0
+    assigned_issue_count: int = 0
+
+
+@dataclass
+class RawSprint:
+    id: str
+    name: str
+    board_id: str
+    state: str
+    goal: str = ""
+    start_date: Optional[datetime] = None
+    end_date: Optional[datetime] = None
+    issues: List[dict] = field(default_factory=list)
+
+
+class JiraAuthError(Exception):
+    """401 Unauthorized — token is missing/invalid. Never includes the token."""
+
+
+class JiraRateLimitError(Exception):
+    """429 after exhausting retries."""
+
+
+class JiraServerError(Exception):
+    """5xx after exhausting retries."""
+
+
+# --------------------------------------------------------------------------- #
+# Client
+# --------------------------------------------------------------------------- #
 class JiraClient:
-    """Jira API client for fetching sprint and issue data."""
+    """Thin, defensive wrapper around the Jira Cloud REST API (v3)."""
 
-    SPRINT_ENDPOINT = (
-        "/rest/api/3/board/{board_id}/sprint"
-    )
-
-    SEARCH_ENDPOINT = (
-        "/rest/api/3/search"
-    )
-
-    ISSUE_ENDPOINT = (
-        "/rest/api/3/issue/{issue_key}"
-    )
-
-    STORY_POINTS_FIELDS = [
+    STORY_POINTS_FIELD_CANDIDATES = (
+        "customfield_10016",  # most common default in Jira Cloud
+        "customfield_10004",
+        "customfield_10002",
         "customfield_10000",
-        "customfield_10016",
-        "customfield_10026",
-    ]
+    )
 
     def __init__(
         self,
         url: str,
         token: str,
-        timeout: int = 30,
+        timeout: float = 30.0,
         max_retries: int = 3,
-        backoff_factor: float = 2.0,
+        story_points_field: Optional[str] = None,
     ):
-        self.url = url.rstrip("/")
-        self.token = token
+        if not url.startswith("https://"):
+            raise ValueError("Jira URL must use HTTPS")
+        if not token:
+            raise ValueError("Jira token is required")
+
+        self.base_url = url.rstrip("/")
+        self._token = token  # never logged, never included in exception text
         self.timeout = timeout
         self.max_retries = max_retries
-        self.backoff_factor = (
-            backoff_factor
-        )
+        self.story_points_field = story_points_field
 
-        self.session = (
-            self._create_session()
-        )
-
-    def _create_session(
-        self,
-    ) -> requests.Session:
-        """Create configured requests session."""
-
-        session = requests.Session()
-
-        retry_strategy = Retry(
-            total=self.max_retries,
-            backoff_factor=(
-                self.backoff_factor
-            ),
-            status_forcelist=[
-                429,
-                500,
-                502,
-                503,
-                504,
-            ],
-            allowed_methods=[
-                "GET",
-                "POST",
-            ],
-        )
-
+        self.session = requests.Session()
         adapter = HTTPAdapter(
-            max_retries=retry_strategy
+            pool_connections=10,
+            pool_maxsize=10,
+            max_retries=_Urllib3Retry(total=0),  # we handle retries ourselves
         )
-
-        session.mount(
-            "http://",
-            adapter,
-        )
-
-        session.mount(
-            "https://",
-            adapter,
-        )
-
-        return session
-
-    def _get_headers(
-        self,
-    ) -> Dict[str, str]:
-        """Return Jira headers."""
-
-        return {
-            "Authorization": (
-                f"Bearer {self.token}"
-            ),
-            "Content-Type": (
-                "application/json"
-            ),
-            "Accept": (
-                "application/json"
-            ),
-        }
-
-    def _make_request(
-        self,
-        method: str,
-        endpoint: str,
-        params: Optional[
-            Dict[str, Any]
-        ] = None,
-        json_data: Optional[
-            Dict[str, Any]
-        ] = None,
-    ) -> Dict[str, Any]:
-        """Execute Jira API request."""
-
-        url = f"{self.url}{endpoint}"
-
-        response = self.session.request(
-            method=method,
-            url=url,
-            headers=self._get_headers(),
-            params=params,
-            json=json_data,
-            timeout=self.timeout,
-        )
-
-        if response.status_code == 401:
-            raise requests.exceptions.HTTPError(
-                (
-                    "Unauthorized - "
-                    "check your Jira token"
-                )
-            )
-
-        if response.status_code == 429:
-            raise requests.exceptions.HTTPError(
-                "Rate limit exceeded"
-            )
-
-        response.raise_for_status()
-
-        return response.json()
-
-    def fetch_active_sprint(
-        self,
-        board_id: str,
-        include_issues: bool = True,
-    ) -> Optional[Sprint]:
-        """
-        Fetch active sprint.
-
-        NOTE:
-        include_issues defaults to False
-        to preserve backward compatibility
-        with existing tests/mocks.
-        """
-
-        def _fetch():
-            response = (
-                self._make_request(
-                    "GET",
-                    self.SPRINT_ENDPOINT.format(
-                        board_id=board_id,
-                    ),
-                    params={
-                        "state": "ACTIVE",
-                    },
-                )
-            )
-
-            sprints = response.get(
-                "values",
-                [],
-            )
-
-            if not sprints:
-                return None
-
-            sprint = self._parse_sprint(
-                sprints[0],
-                board_id,
-            )
-
-            # Optional issue loading
-            # avoids breaking older tests
-            if include_issues:
-                try:
-                    sprint.issues = (
-                        self.fetch_sprint_issues(
-                            sprint.id,
-                            board_id,
-                        )
-                    )
-
-                except Exception as e:
-                    logger.warning(
-                        (
-                            "Failed to load "
-                            "sprint issues"
-                        ),
-                        sprint_id=sprint.id,
-                        error=str(e),
-                    )
-
-            return sprint
-
-        return retry_with_backoff(
-            _fetch,
-            max_retries=(
-                self.max_retries
-            ),
-            backoff_factor=(
-                self.backoff_factor
-            ),
-            initial_delay=1.0,
-            exceptions=(
-                requests.exceptions.RequestException,
-            ),
-        )
-
-    def fetch_sprint_issues(
-        self,
-        sprint_id: str,
-        board_id: Optional[
-            str
-        ] = None,
-    ) -> List[Issue]:
-        """Fetch sprint issues."""
-
-        def _fetch():
-            jql = (
-                f"sprint = {sprint_id} "
-                "AND type != Sub-task"
-            )
-
-            all_issues = []
-
-            start_at = 0
-            max_results = 50
-
-            while True:
-                response = (
-                    self._make_request(
-                        "GET",
-                        self.SEARCH_ENDPOINT,
-                        params={
-                            "jql": jql,
-                            "startAt": start_at,
-                            "maxResults": (
-                                max_results
-                            ),
-                            "expand": (
-                                "changelog"
-                            ),
-                            "fields": (
-                                "key,"
-                                "summary,"
-                                "status,"
-                                "assignee,"
-                                "labels,"
-                                "issuetype,"
-                                "priority,"
-                                "created,"
-                                "updated,"
-                                "customfield_10000,"
-                                "customfield_10016,"
-                                "customfield_10026"
-                            ),
-                        },
-                    )
-                )
-
-                issues = response.get(
-                    "issues",
-                    [],
-                )
-
-                if not issues:
-                    break
-
-                for issue_data in issues:
-                    try:
-                        parsed_issue = (
-                            self._parse_issue(
-                                issue_data
-                            )
-                        )
-
-                        all_issues.append(
-                            parsed_issue
-                        )
-
-                    except Exception as e:
-                        logger.warning(
-                            (
-                                "Failed to "
-                                "parse issue"
-                            ),
-                            issue_key=(
-                                issue_data.get(
-                                    "key"
-                                )
-                            ),
-                            error=str(e),
-                        )
-
-                if (
-                    len(issues)
-                    < max_results
-                ):
-                    break
-
-                start_at += max_results
-
-            return all_issues
-
-        return retry_with_backoff(
-            _fetch,
-            max_retries=(
-                self.max_retries
-            ),
-            backoff_factor=(
-                self.backoff_factor
-            ),
-            initial_delay=1.0,
-            exceptions=(
-                requests.exceptions.RequestException,
-            ),
-        )
-
-    def fetch_issue_history(
-        self,
-        issue_key: str,
-    ) -> List[Dict[str, Any]]:
-        """Fetch issue status history."""
-
-        def _fetch():
-            response = (
-                self._make_request(
-                    "GET",
-                    self.ISSUE_ENDPOINT.format(
-                        issue_key=issue_key,
-                    ),
-                    params={
-                        "expand": (
-                            "changelog"
-                        )
-                    },
-                )
-            )
-
-            status_changes = []
-
-            for history in response.get(
-                "changelog",
-                {},
-            ).get("histories", []):
-                for item in history.get(
-                    "items",
-                    [],
-                ):
-                    if (
-                        item.get("field")
-                        == "status"
-                    ):
-                        status_changes.append(
-                            {
-                                "timestamp": (
-                                    history.get(
-                                        "created"
-                                    )
-                                ),
-                                "from_status": (
-                                    item.get(
-                                        "fromString"
-                                    )
-                                ),
-                                "to_status": (
-                                    item.get(
-                                        "toString"
-                                    )
-                                ),
-                            }
-                        )
-
-            return status_changes
-
-        return retry_with_backoff(
-            _fetch,
-            max_retries=(
-                self.max_retries
-            ),
-            backoff_factor=(
-                self.backoff_factor
-            ),
-            initial_delay=1.0,
-            exceptions=(
-                requests.exceptions.RequestException,
-            ),
-        )
-
-    def fetch_all_boards(
-        self,
-        board_ids: List[str],
-        max_workers: int = 5,
-        include_issues: bool = False,
-    ) -> Dict[str, Optional[Sprint]]:
-        """Fetch active sprint for all boards."""
-
-        results = {}
-
-        with ThreadPoolExecutor(
-            max_workers=max_workers,
-        ) as executor:
-
-            futures = {
-                executor.submit(
-                    self.fetch_active_sprint,
-                    board_id,
-                    include_issues,
-                ): board_id
-                for board_id in board_ids
+        self.session.mount("https://", adapter)
+        self.session.headers.update(
+            {
+                "Authorization": f"Bearer {self._token}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
             }
-
-            for future in as_completed(
-                futures
-            ):
-                board_id = futures[
-                    future
-                ]
-
-                try:
-                    results[
-                        board_id
-                    ] = future.result()
-
-                except Exception as e:
-                    logger.error(
-                        (
-                            "Failed to fetch "
-                            "board sprint"
-                        ),
-                        board_id=board_id,
-                        error=str(e),
-                    )
-
-                    results[
-                        board_id
-                    ] = None
-
-        return results
-
-    def _parse_sprint(
-        self,
-        sprint_data: Dict[str, Any],
-        board_id: str,
-    ) -> Sprint:
-        """Parse sprint payload."""
-
-        return Sprint(
-            id=str(
-                sprint_data.get(
-                    "id",
-                    "",
-                )
-            ),
-            name=sprint_data.get(
-                "name",
-                "Unknown",
-            ),
-            board_id=board_id,
-            start_date=(
-                self._parse_datetime(
-                    sprint_data.get(
-                        "startDate"
-                    )
-                )
-            ),
-            end_date=(
-                self._parse_datetime(
-                    sprint_data.get(
-                        "endDate"
-                    )
-                )
-            ),
-            state=SprintState(
-                sprint_data.get(
-                    "state",
-                    "FUTURE",
-                )
-            ),
-            goal=sprint_data.get(
-                "goal"
-            ),
         )
 
-    def _parse_issue(
-        self,
-        issue_data: Dict[str, Any],
-    ) -> Issue:
-        """Parse Jira issue."""
+    # -- internal request plumbing ------------------------------------- #
 
-        fields = issue_data.get(
-            "fields",
-            {},
-        )
+    def _request(self, method: str, path: str, **kwargs) -> dict:
+        url = f"{self.base_url}{path}"
 
-        status = self._parse_status(
-            fields.get(
-                "status",
-                {},
-            ).get(
-                "name",
-                "To Do",
-            )
-        )
+        def _do_call() -> dict:
+            response = self.session.request(method, url, timeout=self.timeout, **kwargs)
 
-        assignee_data = fields.get(
-            "assignee"
-        )
+            if response.status_code == 401:
+                logger.error("Jira auth failed (401) for %s %s", method, path)
+                raise JiraAuthError("Jira authentication failed (401)")
 
-        assignee = (
-            assignee_data.get(
-                "displayName"
-            )
-            if assignee_data
-            else None
-        )
+            if response.status_code == 429:
+                retry_after = float(response.headers.get("Retry-After", 1))
+                logger.warning("Jira rate limited (429), retry-after=%ss", retry_after)
+                time.sleep(retry_after)
+                raise _RateLimitedTransient()
 
-        # Story points
-        raw_story_points = 0
+            if 500 <= response.status_code < 600:
+                logger.warning("Jira server error (%s) for %s %s", response.status_code, method, path)
+                raise _ServerErrorTransient(response.status_code)
 
-        for field_name in (
-            self.STORY_POINTS_FIELDS
-        ):
-            value = fields.get(
-                field_name
+            response.raise_for_status()
+            return response.json() if response.content else {}
+
+        def _retryable(exc: Exception) -> bool:
+            return isinstance(
+                exc,
+                (
+                    _RateLimitedTransient,
+                    _ServerErrorTransient,
+                    requests.exceptions.ConnectionError,
+                    requests.exceptions.Timeout,
+                ),
             )
 
-            if value not in (
-                None,
-                "",
-            ):
-                raw_story_points = value
+        try:
+            return retry_with_backoff(
+                _do_call,
+                max_retries=self.max_retries,
+                backoff_factor=2.0,
+                initial_delay=1.0,
+                retry_on=_retryable,
+            )
+        except _RateLimitedTransient:
+            raise JiraRateLimitError(f"Jira rate limit exceeded after {self.max_retries} retries") from None
+        except _ServerErrorTransient as exc:
+            raise JiraServerError(f"Jira server error {exc.status_code} after {self.max_retries} retries") from None
+
+    # -- public API ------------------------------------------------------ #
+
+    def fetch_active_sprint(self, board_id: str) -> Optional[dict]:
+        """GET /rest/api/3/board/{boardId}/sprint, filtered to the active one."""
+        data = self._request(
+            "GET",
+            f"/rest/agile/1.0/board/{board_id}/sprint",
+            params={"state": "active"},
+        )
+        values = data.get("values", [])
+        return values[0] if values else None
+
+    def fetch_sprint_issues(self, sprint_id: str, page_size: int = 100) -> List[dict]:
+        """GET /rest/api/3/search with pagination, returns normalized issue dicts."""
+        issues: List[dict] = []
+        start_at = 0
+        fields = [
+            "summary",
+            "status",
+            "assignee",
+            "labels",
+            "created",
+            "updated",
+            "priority",
+            "issuetype",
+        ] + list(self.STORY_POINTS_FIELD_CANDIDATES)
+
+        while True:
+            data = self._request(
+                "GET",
+                "/rest/api/3/search",
+                params={
+                    "jql": f"sprint={sprint_id}",
+                    "startAt": start_at,
+                    "maxResults": page_size,
+                    "fields": ",".join(fields),
+                },
+            )
+            batch = data.get("issues", [])
+            issues.extend(self._normalize_issue(raw) for raw in batch)
+
+            total = data.get("total", len(issues))
+            start_at += len(batch)
+            if start_at >= total or not batch:
                 break
 
-        try:
-            story_points = int(
-                float(
-                    raw_story_points
-                )
-            )
+        return issues
 
-        except (
-            TypeError,
-            ValueError,
-        ):
-            story_points = 0
+    def fetch_issue_history(self, issue_key: str) -> List[dict]:
+        """GET /rest/api/3/issue/{issueKey}/changelog — status transition history."""
+        histories: List[dict] = []
+        start_at = 0
+        page_size = 100
 
-        # Issue type
-        issue_type_name = (
-            fields.get(
-                "issuetype",
-                {},
-            ).get(
-                "name",
-                "Task",
+        while True:
+            data = self._request(
+                "GET",
+                f"/rest/api/3/issue/{issue_key}/changelog",
+                params={"startAt": start_at, "maxResults": page_size},
             )
+            batch = data.get("values", [])
+            histories.extend(batch)
+
+            total = data.get("total", len(histories))
+            start_at += len(batch)
+            if start_at >= total or not batch:
+                break
+
+        return histories
+
+    def fetch_team_capacity(self, sprint_id: str) -> Dict[str, TeamMember]:
+        """Derive per-assignee load from the sprint's current issues."""
+        capacity: Dict[str, TeamMember] = {}
+        for issue in self.fetch_sprint_issues(sprint_id):
+            assignee = issue.get("assignee") or "Unassigned"
+            account_id = issue.get("assignee_account_id") or assignee
+            member = capacity.setdefault(
+                account_id, TeamMember(account_id=account_id, display_name=assignee)
+            )
+            member.assigned_points += issue.get("story_points") or 0
+            member.assigned_issue_count += 1
+        return capacity
+
+    def fetch_all_boards(self, board_ids: List[str]) -> Dict[str, Optional[dict]]:
+        """Fetch each board's active sprint in parallel; one failure doesn't block others."""
+        results: Dict[str, Optional[dict]] = {}
+        with ThreadPoolExecutor(max_workers=min(5, len(board_ids) or 1)) as executor:
+            futures = {
+                executor.submit(self.fetch_active_sprint, board_id): board_id
+                for board_id in board_ids
+            }
+            for future in as_completed(futures):
+                board_id = futures[future]
+                try:
+                    results[board_id] = future.result()
+                except Exception as exc:  # noqa: BLE001 - isolate per-board failures
+                    logger.error("Failed to fetch board %s: %s", board_id, exc.__class__.__name__)
+                    results[board_id] = None
+        return results
+
+    # -- helpers ----------------------------------------------------------- #
+
+    def _normalize_issue(self, raw_issue: dict) -> dict:
+        fields = raw_issue.get("fields", {}) or {}
+
+        story_points = None
+        candidate_fields = (
+            [self.story_points_field] if self.story_points_field else self.STORY_POINTS_FIELD_CANDIDATES
         )
+        for field_name in candidate_fields:
+            value = fields.get(field_name)
+            if value is not None:
+                story_points = value
+                break
 
-        try:
-            issue_type = IssueType(
-                issue_type_name
-            )
+        assignee_obj = fields.get("assignee") or {}
+        status_obj = fields.get("status") or {}
+        priority_obj = fields.get("priority") or {}
+        issuetype_obj = fields.get("issuetype") or {}
 
-        except ValueError:
-            issue_type = (
-                IssueType.TASK
-            )
-
-        # Priority
-        priority_name = (
-            fields.get(
-                "priority",
-                {},
-            ).get(
-                "name",
-                "Medium",
-            )
-        )
-
-        try:
-            priority = (
-                IssuePriority(
-                    priority_name
-                )
-            )
-
-        except ValueError:
-            priority = (
-                IssuePriority.MEDIUM
-            )
-
-        created_date = (
-            self._parse_datetime(
-                fields.get(
-                    "created"
-                )
-            )
-        )
-
-        updated_date = (
-            self._parse_datetime(
-                fields.get(
-                    "updated"
-                )
-            )
-        )
-
-        status_changed_date = (
-            updated_date
-        )
-
-        histories = (
-            issue_data.get(
-                "changelog",
-                {},
-            ).get(
-                "histories",
-                [],
-            )
-        )
-
-        latest_change = (
-            updated_date
-        )
-
-        for history in histories:
-            for item in history.get(
-                "items",
-                [],
-            ):
-                if (
-                    item.get("field")
-                    == "status"
-                ):
-                    change_date = (
-                        self._parse_datetime(
-                            history.get(
-                                "created"
-                            )
-                        )
-                    )
-
-                    if (
-                        change_date
-                        > latest_change
-                    ):
-                        latest_change = (
-                            change_date
-                        )
-
-        status_changed_date = (
-            latest_change
-        )
-
-        return Issue(
-            key=issue_data.get(
-                "key",
-                "",
-            ),
-            summary=fields.get(
-                "summary",
-                "",
-            ),
-            status=status,
-            assignee=assignee,
-            story_points=story_points,
-            issue_type=issue_type,
-            priority=priority,
-            labels=fields.get(
-                "labels",
-                [],
-            ),
-            created_date=(
-                created_date
-            ),
-            updated_date=(
-                updated_date
-            ),
-            status_changed_date=(
-                status_changed_date
-            ),
-        )
-
-    @staticmethod
-    def _parse_status(
-        status_name: str,
-    ) -> IssueStatus:
-        """Parse Jira issue status."""
-
-        status_map = {
-            "To Do": (
-                IssueStatus.TODO
-            ),
-            "In Progress": (
-                IssueStatus.IN_PROGRESS
-            ),
-            "In Review": (
-                IssueStatus.IN_REVIEW
-            ),
-            "Code Review": (
-                IssueStatus.IN_REVIEW
-            ),
-            "Blocked": (
-                IssueStatus.BLOCKED
-            ),
-            "Done": (
-                IssueStatus.DONE
-            ),
-            "Closed": (
-                IssueStatus.CLOSED
-            ),
-            "Resolved": (
-                IssueStatus.RESOLVED
-            ),
+        return {
+            "key": raw_issue.get("key"),
+            "summary": fields.get("summary", ""),
+            "status": status_obj.get("name", "Unknown"),
+            "assignee": assignee_obj.get("displayName", "Unassigned"),
+            "assignee_account_id": assignee_obj.get("accountId"),
+            "story_points": story_points or 0,
+            "labels": fields.get("labels", []) or [],
+            "created": fields.get("created"),
+            "updated": fields.get("updated"),
+            "priority": priority_obj.get("name", "None"),
+            "issue_type": issuetype_obj.get("name", "Unknown"),
         }
 
-        if status_name in status_map:
-            return status_map[
-                status_name
-            ]
 
-        for (
-            key,
-            value,
-        ) in status_map.items():
-            if (
-                key.lower()
-                == status_name.lower()
-            ):
-                return value
+class _RateLimitedTransient(Exception):
+    """Internal signal: retry after a 429 (already slept for Retry-After)."""
 
-        return IssueStatus.TODO
 
-    @staticmethod
-    def _parse_datetime(
-        date_str: Optional[str],
-    ) -> datetime:
-        """Parse Jira datetime."""
-
-        if not date_str:
-            return datetime.utcnow()
-
-        try:
-            if "+" in date_str:
-                date_str = (
-                    date_str.split(
-                        "+"
-                    )[0]
-                )
-
-            elif "Z" in date_str:
-                date_str = (
-                    date_str.replace(
-                        "Z",
-                        "",
-                    )
-                )
-
-            return datetime.fromisoformat(
-                date_str
-            )
-
-        except (
-            ValueError,
-            AttributeError,
-            TypeError,
-        ):
-            return datetime.utcnow()
+class _ServerErrorTransient(Exception):
+    def __init__(self, status_code: int):
+        self.status_code = status_code
+        super().__init__(f"Jira server error {status_code}")
