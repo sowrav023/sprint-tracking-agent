@@ -4,11 +4,12 @@ Unit tests for JiraClient (src/data_collection/jira_client.py).
 Drop this in as tests/unit/test_jira_client.py.
 Adjust the import path below once jira_client.py lives in the repo.
 """
-
+from src.models import SprintState
 import logging
 
 import pytest
 import responses  # pip install responses (or swap for requests-mock)
+
 
 from src.data_collection.jira_client import (
     JiraAuthError,
@@ -20,10 +21,12 @@ from src.data_collection.jira_client import (
 BASE_URL = "https://test.atlassian.net"
 TOKEN = "super-secret-token"
 
-
 @pytest.fixture
 def client():
-    return JiraClient(BASE_URL, TOKEN, max_retries=2)
+    return JiraClient(
+        url=BASE_URL,
+        token=TOKEN,
+    )
 
 
 @responses.activate
@@ -31,13 +34,26 @@ def test_fetch_active_sprint_success(client):
     responses.add(
         responses.GET,
         f"{BASE_URL}/rest/agile/1.0/board/PROJ/sprint",
-        json={"values": [{"id": 1, "name": "Sprint 1", "state": "active"}]},
+        json={
+            "values": [{
+                "id": 1,
+                "name": "Sprint 1",
+                "state": "active",
+                "startDate": "2026-12-01T00:00:00.000Z",
+                "endDate": "2026-12-14T00:00:00.000Z",
+            }]
+        },
         status=200,
     )
-    sprint = client.fetch_active_sprint("PROJ")
-    assert sprint["id"] == 1
-    assert sprint["name"] == "Sprint 1"
 
+    sprint = client.fetch_active_sprint(
+        "PROJ",
+        include_issues=False,
+    )
+
+    assert sprint.id == "1"
+    assert sprint.name == "Sprint 1"
+    assert sprint.state == SprintState.ACTIVE
 
 @responses.activate
 def test_fetch_active_sprint_none_when_no_active_sprint(client):
@@ -122,14 +138,30 @@ def test_retry_on_rate_limit_then_success(client):
         status=429,
         headers={"Retry-After": "0"},
     )
+
     responses.add(
         responses.GET,
         f"{BASE_URL}/rest/agile/1.0/board/PROJ/sprint",
-        json={"values": [{"id": 1, "name": "Sprint 1"}]},
+        json={
+            "values": [{
+                "id": 1,
+                "name": "Sprint 1",
+                "state": "active",
+                "startDate": "2026-12-01T00:00:00.000Z",
+                "endDate": "2026-12-14T00:00:00.000Z",
+            }]
+        },
         status=200,
     )
-    sprint = client.fetch_active_sprint("PROJ")
-    assert sprint["id"] == 1
+
+    sprint = client.fetch_active_sprint(
+        "PROJ",
+        include_issues=False,
+    )
+
+    assert sprint.id == "1"
+    assert sprint.name == "Sprint 1"
+    assert sprint.state == SprintState.ACTIVE
 
 
 @responses.activate
@@ -162,19 +194,36 @@ def test_multi_board_fetch_isolates_failures(client):
     responses.add(
         responses.GET,
         f"{BASE_URL}/rest/agile/1.0/board/GOOD/sprint",
-        json={"values": [{"id": 1, "name": "Sprint 1"}]},
+        json={
+            "values": [{
+                "id": 1,
+                "name": "Sprint 1",
+                "state": "active",
+                "startDate": "2026-12-01T00:00:00.000Z",
+                "endDate": "2026-12-14T00:00:00.000Z"
+            }]
+        },
         status=200,
     )
+
     for _ in range(client.max_retries + 1):
         responses.add(
             responses.GET,
             f"{BASE_URL}/rest/agile/1.0/board/BAD/sprint",
+            json={"errorMessages": ["Server error"]},
             status=500,
         )
 
-    results = client.fetch_all_boards(["GOOD", "BAD"])
+    results = client.fetch_all_boards(
+        ["GOOD", "BAD"],
+        max_workers=2,
+        include_issues=False,
+    )
 
-    assert results["GOOD"]["id"] == 1
+    assert results["GOOD"] is not None
+    assert results["GOOD"].id == "1"
+    assert results["GOOD"].name == "Sprint 1"
+
     assert results["BAD"] is None
 
 
