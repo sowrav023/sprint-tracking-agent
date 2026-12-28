@@ -1,4 +1,4 @@
-"""Adaptive Learner - Calibration and continuous improvement of models."""
+﻿"""Adaptive Learner - Calibration and continuous improvement of models."""
 
 from __future__ import annotations
 
@@ -123,6 +123,7 @@ class AdaptiveLearner:
         """Get current model weights."""
         return self.model_weights.copy()
 
+
     def get_accuracy_report(self) -> Dict[str, Any]:
         """Generate accuracy report for all prediction types."""
 
@@ -135,24 +136,36 @@ class AdaptiveLearner:
         all_accuracies = []
 
         for pred_type, accuracies in self.prediction_accuracy.items():
-            if accuracies:
-                avg_accuracy = sum(accuracies) / len(accuracies)
-                all_accuracies.extend(accuracies)
+            if not accuracies:
+                continue
 
-                report["prediction_types"][pred_type] = {
-                    "samples": len(accuracies),
-                    "average_accuracy": round(avg_accuracy, 3),
-                    "min_accuracy": round(min(accuracies), 3),
-                    "max_accuracy": round(max(accuracies), 3),
-                    "trending": (
-                        "improving"
-                        if accuracies[-1] > sum(accuracies[:-1])
-                        / len(accuracies[:-1])
-                        else "degrading"
-                        if len(accuracies) > 1
-                        else "unknown"
-                    ),
-                }
+            avg_accuracy = sum(accuracies) / len(accuracies)
+            all_accuracies.extend(accuracies)
+
+            # Avoid division by zero when only one sample exists.
+            if len(accuracies) == 1:
+                trending = "unknown"
+            else:
+                previous_accuracies = accuracies[:-1]
+                previous_average = (
+                    sum(previous_accuracies) / len(previous_accuracies)
+                )
+
+                trending = (
+                    "improving"
+                    if accuracies[-1] > previous_average
+                    else "degrading"
+                    if accuracies[-1] < previous_average
+                    else "stable"
+                )
+
+            report["prediction_types"][pred_type] = {
+                "samples": len(accuracies),
+                "average_accuracy": round(avg_accuracy, 3),
+                "min_accuracy": round(min(accuracies), 3),
+                "max_accuracy": round(max(accuracies), 3),
+                "trending": trending,
+            }
 
         if all_accuracies:
             report["overall_accuracy"] = round(
@@ -161,6 +174,7 @@ class AdaptiveLearner:
             )
 
         return report
+
 
     def _initialize_weights(self) -> Dict[str, float]:
         """Initialize model weights."""

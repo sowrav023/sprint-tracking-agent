@@ -16,6 +16,12 @@ from src.ai_intelligence.models import AnalyticsSnapshot
 logger = get_logger(__name__)
 
 
+def _get_status_value(issue: Any) -> str:
+    """Return normalized issue status, supporting Enum and string values."""
+    status = getattr(issue, "status", "unknown")
+    return str(getattr(status, "value", status)).strip().lower()
+
+
 class AnalyticsAggregator:
     """Aggregates results from all analysis modules into unified snapshot."""
 
@@ -70,7 +76,7 @@ class AnalyticsAggregator:
             completed_count = sum(
                 1
                 for issue in issues
-                if str(getattr(issue, "status", "")).lower() == "done"
+                if _get_status_value(issue) in {"done", "closed", "resolved"}
             )
 
             story_points = [
@@ -81,7 +87,7 @@ class AnalyticsAggregator:
             completed_sp = sum(
                 story_points[i]
                 for i, issue in enumerate(issues)
-                if str(getattr(issue, "status", "")).lower() == "done"
+                if _get_status_value(issue) in {"done", "closed", "resolved"}
             )
 
             snapshot = AnalyticsSnapshot(
@@ -178,9 +184,7 @@ class AnalyticsAggregator:
             # Status distribution
             status_dist = {}
             for issue in issues:
-                status = str(
-                    getattr(issue, "status", "unknown"),
-                ).lower()
+                status = _get_status_value(issue)
                 status_dist[status] = status_dist.get(status, 0) + 1
 
             trends["status_distribution"] = status_dist

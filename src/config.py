@@ -22,16 +22,32 @@ class Settings(BaseSettings):
     jira_token: str = Field(..., description="Jira API token")
     jira_board_ids: List[str] = Field(..., description="Comma-separated list of Jira board IDs")
 
-    # Slack Configuration
-    slack_token: str = Field(..., description="Slack bot token")
+       # Slack Configuration
+    slack_token: Optional[str] = Field(
+        default=None,
+        description="Slack bot token (optional when using Teams)",
+    )
     slack_channel_standup: str = Field(
-        default="#engineering", description="Slack channel for daily standup reports"
+        default="#engineering",
+        description="Slack channel for daily standup reports",
     )
     slack_channel_alerts: str = Field(
-        default="#alerts", description="Slack channel for alerts"
+        default="#alerts",
+        description="Slack channel for alerts",
     )
     slack_oncall_team: Optional[str] = Field(
-        default=None, description="Slack team/user to mention for critical alerts"
+        default=None,
+        description="Slack team/user to mention for critical alerts",
+    )
+
+    # Microsoft Teams Configuration
+    teams_webhook_url: Optional[str] = Field(
+        default=None,
+        description="Microsoft Teams Workflows webhook URL",
+    )
+    teams_enabled: bool = Field(
+        default=False,
+        description="Enable Microsoft Teams notifications",
     )
 
     # Scheduling Configuration

@@ -1,4 +1,4 @@
-"""Contextual Reasoning Engine - Pattern recognition and multi-dimensional analysis."""
+﻿"""Contextual Reasoning Engine - Pattern recognition and multi-dimensional analysis."""
 
 from __future__ import annotations
 
@@ -389,7 +389,7 @@ class ContextualReasoningEngine:
             )
 
         # Check for scope creep
-        if current.total_issues > 20 and current.days_remaining < 3:
+        if current.total_issues > 20 and 0 < current.days_remaining < 3:
             completion_needed = (
                 (100 - current.completion_percentage) / current.days_remaining
             )
@@ -521,36 +521,92 @@ class ContextualReasoningEngine:
         self,
         values: List[float],
     ) -> TrendDirection:
-        """Determine trend from values."""
-        if not values or len(values) < 2:
+        """Determine trend from historical values."""
+        if not values or len(values) < 3:
             return TrendDirection.STABLE
 
-        recent_avg = sum(values[-2:]) / len(values[-2:])
-        older_avg = sum(values[:-2]) / len(values[:-2])
+        recent_values = values[-2:]
+        older_values = values[:-2]
 
-        change_pct = (recent_avg - older_avg) / abs(older_avg or 1) * 100
+        recent_avg = sum(recent_values) / len(recent_values)
+        older_avg = sum(older_values) / len(older_values)
+
+        change_pct = (
+            (recent_avg - older_avg) / abs(older_avg or 1) * 100
+        )
 
         if change_pct > 5:
             return TrendDirection.IMPROVING
         elif change_pct < -5:
             return TrendDirection.DEGRADING
-        else:
-            return TrendDirection.STABLE
+
+        return TrendDirection.STABLE
 
     def _calculate_confidence(
         self,
         snapshot: AnalyticsSnapshot,
     ) -> float:
         """Calculate overall confidence in analysis."""
-        # More data points = higher confidence
         confidence = 0.5
+
         if snapshot.total_issues > 15:
             confidence += 0.15
         if snapshot.blocker_count >= 0:
             confidence += 0.15
         if snapshot.days_remaining > 2:
             confidence += 0.15
+
         return min(0.95, max(0.5, confidence))
+
+    def _generate_narrative(
+        self,
+        snapshot: AnalyticsSnapshot,
+        risk_profile: RiskProfile,
+        trend_analysis: TrendAnalysis,
+        anomaly_report: AnomalyReport,
+    ) -> str:
+        """Generate a human-readable sprint analysis narrative."""
+        risk_level = risk_profile.overall_risk_level.value
+        momentum = trend_analysis.overall_momentum.value
+
+        narrative_parts = [
+            (
+                f"Sprint {snapshot.sprint_id} currently has "
+                f"{risk_level.lower()} overall risk "
+                f"(risk score: {risk_profile.risk_score:.1f}/100)."
+            ),
+            (
+                f"Completion stands at "
+                f"{snapshot.completion_percentage:.1f}%, "
+                f"with {snapshot.blocker_count} active blockers "
+                f"and {snapshot.stagnant_count} stagnant issues."
+            ),
+            (
+                f"Overall sprint momentum is {momentum.lower()}, "
+                f"with {snapshot.days_remaining} days remaining."
+            ),
+        ]
+
+        if anomaly_report.anomaly_count > 0:
+            narrative_parts.append(
+                f"The analysis detected {anomaly_report.anomaly_count} "
+                "anomalies: "
+                + "; ".join(anomaly_report.unusual_patterns[:3])
+                + "."
+            )
+        else:
+            narrative_parts.append(
+                "No significant anomalies were detected."
+            )
+
+        if risk_profile.primary_risk_factors:
+            narrative_parts.append(
+                "The main risk factors are "
+                + ", ".join(risk_profile.primary_risk_factors[:3])
+                + "."
+            )
+
+        return " ".join(narrative_parts)
 
     def _extract_key_insights(
         self,
@@ -573,12 +629,13 @@ class ContextualReasoningEngine:
         if anomaly_report.anomaly_count > 0:
             insights.append(
                 f"Anomalies Detected: {anomaly_report.anomaly_count} "
-                f"unusual patterns"
+                "unusual patterns"
             )
 
         if risk_profile.primary_risk_factors:
             insights.append(
-                f"Primary Risks: {', '.join(risk_profile.primary_risk_factors[:2])}"
+                "Primary Risks: "
+                + ", ".join(risk_profile.primary_risk_factors[:2])
             )
 
         return insights[:5]

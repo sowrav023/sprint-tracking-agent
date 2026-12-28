@@ -16,25 +16,37 @@ class SanitizingFormatter(logging.Formatter):
     """Custom formatter that sanitizes sensitive information from logs."""
 
     PATTERNS = [
+        # Microsoft Teams / Power Automate webhook URLs
+        (
+            r"https?://[^\s'\"<>]*(?:logic\.azure\.com|powerautomate\.com|powerplatform\.com|webhook\.office\.com)[^\s'\"<>]*",
+            "[REDACTED_WEBHOOK_URL]",
+        ),
+        # Webhook URL configuration values
+        (
+            r"webhook[_-]?url['\"]?\s*[:=]\s*['\"]?([^\s'\"},]+)",
+            "webhook_url=***",
+        ),
+        # Authorization headers and bearer tokens
         (r"authorization['\"]?\s*[:=]\s*['\"]?Bearer\s+[^\s]+", "Bearer ***"),
         (r"(Bearer)\s+[A-Za-z0-9\-\._~\+\/]+=*", r"\1 ***"),
-        (r"xoxb-[^\s]+", "xoxb-***"),
-        (r"xoxp-[^\s]+", "xoxp-***"),
+        # Slack tokens
+        (r"xox[baprs]-[A-Za-z0-9-]+", "***"),
+        (r"xoxo-[A-Za-z0-9-]+", "***"),
+        # Generic credentials
         (r"token['\"]?\s*[:=]\s*['\"]?([^'\"}\s]+)", "token=***"),
         (r"password['\"]?\s*[:=]\s*['\"]?([^'\"}\s]+)", "password=***"),
         (r"api[_-]?key['\"]?\s*[:=]\s*['\"]?([^'\"}\s]+)", "api_key=***"),
         (r"authorization['\"]?\s*[:=]\s*['\"]?([^'\"}\s]+)", "authorization=***"),
     ]
 
-    def format(self, record: logging.LogRecord) -> str:
-        msg = super().format(record)
-        for pattern, replacement in self.PATTERNS:
-            msg = re.sub(pattern, replacement, msg, flags=re.IGNORECASE)
-        return msg
-
     @staticmethod
     def sanitize_dict(data: Dict[str, Any]) -> Dict[str, Any]:
-        sensitive_keys = {"token", "password", "api_key", "secret", "authorization"}
+        sensitive_keys = {
+            "token", "password", "api_key", "secret", "authorization",
+            "jira_token", "slack_token", "github_token", "confluence_token",
+            "teams_webhook_url", "webhook_url",
+        }
+
         sanitized: Dict[str, Any] = {}
 
         for key, value in data.items():
@@ -42,10 +54,24 @@ class SanitizingFormatter(logging.Formatter):
                 sanitized[key] = "***"
             elif isinstance(value, dict):
                 sanitized[key] = SanitizingFormatter.sanitize_dict(value)
+            elif isinstance(value, list):
+                sanitized[key] = [
+                    SanitizingFormatter.sanitize_dict(item)
+                    if isinstance(item, dict) else item
+                    for item in value
+                ]
             else:
                 sanitized[key] = value
 
         return sanitized
+
+    def format(self, record: logging.LogRecord) -> str:
+        msg = super().format(record)
+        for pattern, replacement in self.PATTERNS:
+            msg = re.sub(pattern, replacement, msg, flags=re.IGNORECASE)
+        return msg
+
+
 
 
 class Logger:

@@ -15,8 +15,8 @@ If your project already has src/utils/retry.py and src/models.py, swap the
 local fallbacks below (RETRY IMPORT / MODELS IMPORT sections) for your real
 imports — the shapes match what NEXT_STEPS.md specifies.
 """
-
 from __future__ import annotations
+from src.data_collection.sprint_mapper import map_jira_sprint
 
 import logging
 import random
@@ -155,6 +155,10 @@ class JiraClient:
     # -- internal request plumbing ------------------------------------- #
 
     def _request(self, method: str, path: str, **kwargs) -> dict:
+        """Internal request entry point; delegates to the request implementation."""
+        return self._make_request(method, path, **kwargs)
+
+    def _make_request(self, method: str, path: str, **kwargs) -> dict:
         url = f"{self.base_url}{path}"
 
         def _do_call() -> dict:
@@ -203,15 +207,37 @@ class JiraClient:
 
     # -- public API ------------------------------------------------------ #
 
-    def fetch_active_sprint(self, board_id: str) -> Optional[dict]:
-        """GET /rest/api/3/board/{boardId}/sprint, filtered to the active one."""
+    def fetch_active_sprint(
+        self,
+        board_id: str,
+        include_issues: bool = True,
+    ):
+        """Fetch and map the active sprint, optionally including its issues."""
+
         data = self._request(
             "GET",
             f"/rest/agile/1.0/board/{board_id}/sprint",
             params={"state": "active"},
         )
+
         values = data.get("values", [])
-        return values[0] if values else None
+
+        if not values:
+            return None
+
+        sprint_data = values[0]
+
+        issue_data = []
+        if include_issues:
+            issue_data = self.fetch_sprint_issues(
+                str(sprint_data["id"])
+            )
+
+        return map_jira_sprint(
+            sprint_data=sprint_data,
+            board_id=board_id,
+            issue_data=issue_data,
+        )
 
     def fetch_sprint_issues(self, sprint_id: str, page_size: int = 100) -> List[dict]:
         """GET /rest/api/3/search with pagination, returns normalized issue dicts."""
@@ -284,22 +310,47 @@ class JiraClient:
             member.assigned_issue_count += 1
         return capacity
 
-    def fetch_all_boards(self, board_ids: List[str]) -> Dict[str, Optional[dict]]:
-        """Fetch each board's active sprint in parallel; one failure doesn't block others."""
-        results: Dict[str, Optional[dict]] = {}
-        with ThreadPoolExecutor(max_workers=min(5, len(board_ids) or 1)) as executor:
+
+    def fetch_all_boards(
+        self,
+        board_ids: List[str],
+        max_workers: int = 5,
+        include_issues: bool = True,
+    ):
+        """Fetch active sprints from multiple boards in parallel."""
+
+        results = {}
+
+        if not board_ids:
+            return results
+
+        workers = max(1, min(max_workers, len(board_ids)))
+
+        with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = {
-                executor.submit(self.fetch_active_sprint, board_id): board_id
+                executor.submit(
+                    self.fetch_active_sprint,
+                    board_id,
+                    include_issues,
+                ): board_id
                 for board_id in board_ids
             }
+
             for future in as_completed(futures):
                 board_id = futures[future]
+
                 try:
                     results[board_id] = future.result()
-                except Exception as exc:  # noqa: BLE001 - isolate per-board failures
-                    logger.error("Failed to fetch board %s: %s", board_id, exc.__class__.__name__)
+                except Exception as exc:
+                    logger.error(
+                        "Failed to fetch board %s: %s",
+                        board_id,
+                        exc.__class__.__name__,
+                    )
                     results[board_id] = None
+
         return results
+
 
     # -- helpers ----------------------------------------------------------- #
 

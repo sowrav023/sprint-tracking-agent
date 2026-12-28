@@ -88,7 +88,7 @@ class Scheduler:
                 "interval_minutes": interval_minutes,
                 "created_at": datetime.now(),
                 "last_run": None,
-                "next_run": job.next_run_time,
+               "next_run": getattr(job, "next_run_time", None),
             }
 
             logger.info(
@@ -161,7 +161,7 @@ class Scheduler:
                 "minute": minute,
                 "created_at": datetime.now(),
                 "last_run": None,
-                "next_run": job.next_run_time,
+                "next_run": getattr(job, "next_run_time", None),
             }
 
             logger.info(

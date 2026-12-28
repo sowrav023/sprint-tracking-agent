@@ -118,12 +118,18 @@ def extract_decision_summary(
 def export_intelligence_report(
     intelligence_report,
     output_format: str = "json",
+    *,
+    format: str | None = None,
 ) -> str:
-    """Export intelligence report in various formats."""
+    """Export intelligence report in various formats.
+
+    Supports both output_format= and format= for backward compatibility.
+    """
+    if format is not None:
+        output_format = format
 
     if output_format == "json":
         import json
-
         return json.dumps(
             intelligence_report.model_dump(),
             default=str,

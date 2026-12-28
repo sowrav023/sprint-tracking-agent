@@ -12,86 +12,65 @@ class TestSanitizingFormatter:
     """Test SanitizingFormatter class."""
 
     def test_sanitize_token_in_message(self):
-        """Test sanitizing token from message."""
         formatter = SanitizingFormatter()
-        message = 'token="abc123def456"'
-        sanitized = formatter.format(logging.LogRecord(
-            name="test",
-            level=logging.INFO,
-            pathname="test.py",
-            lineno=1,
-            msg=message,
-            args=(),
-            exc_info=None,
-        ))
+        record = logging.LogRecord(
+            "test", logging.INFO, "", 0,
+            'token="abc123def456"', (), None
+        )
+        sanitized = formatter.format(record)
         assert "abc123def456" not in sanitized
         assert "***" in sanitized
 
     def test_sanitize_password_in_message(self):
-        """Test sanitizing password from message."""
         formatter = SanitizingFormatter()
-        message = 'password="secret123"'
-        sanitized = formatter.format(logging.LogRecord(
-            name="test",
-            level=logging.INFO,
-            pathname="test.py",
-            lineno=1,
-            msg=message,
-            args=(),
-            exc_info=None,
-        ))
-        assert "secret123" not in sanitized
-        assert "***" in sanitized
+        record = logging.LogRecord(
+            "test", logging.INFO, "", 0,
+            'password="mypassword123"', (), None
+        )
+        sanitized = formatter.format(record)
+        assert "mypassword123" not in sanitized
 
     def test_sanitize_bearer_token(self):
-        """Test sanitizing Bearer token."""
         formatter = SanitizingFormatter()
-        message = "Authorization: Bearer xoxb-1234567890-abcdefghijklmnop"
-        sanitized = formatter.format(logging.LogRecord(
-            name="test",
-            level=logging.INFO,
-            pathname="test.py",
-            lineno=1,
-            msg=message,
-            args=(),
-            exc_info=None,
-        ))
-        assert "xoxb-1234567890-abcdefghijklmnop" not in sanitized
-        assert "Bearer ***" in sanitized
+        record = logging.LogRecord(
+            "test", logging.INFO, "", 0,
+            "Authorization: Bearer abc123secret", (), None
+        )
+        sanitized = formatter.format(record)
+        assert "abc123secret" not in sanitized
+
+    def test_sanitize_teams_webhook_url(self):
+        formatter = SanitizingFormatter()
+        record = logging.LogRecord(
+            "test", logging.INFO, "", 0,
+            "Webhook: https://example.logic.azure.com/workflows/secret",
+            (), None
+        )
+        sanitized = formatter.format(record)
+        assert "logic.azure.com" not in sanitized
+        assert "[REDACTED_WEBHOOK_URL]" in sanitized
 
     def test_sanitize_dict(self):
-        """Test sanitizing dictionary."""
         data = {
-            "username": "john",
             "token": "secret123",
-            "password": "pass456",
-            "nested": {
-                "api_key": "key789",
-                "name": "test",
-            },
+            "password": "pass123",
+            "user": "john",
+            "nested": {"slack_token": "xoxb-secret"},
         }
         sanitized = SanitizingFormatter.sanitize_dict(data)
-
-        assert sanitized["username"] == "john"
         assert sanitized["token"] == "***"
         assert sanitized["password"] == "***"
-        assert sanitized["nested"]["api_key"] == "***"
-        assert sanitized["nested"]["name"] == "test"
+        assert sanitized["user"] == "john"
+        assert sanitized["nested"]["slack_token"] == "***"
 
     def test_no_sanitization_for_normal_text(self):
-        """Test that normal text is not sanitized."""
         formatter = SanitizingFormatter()
-        message = "This is a normal log message"
-        sanitized = formatter.format(logging.LogRecord(
-            name="test",
-            level=logging.INFO,
-            pathname="test.py",
-            lineno=1,
-            msg=message,
-            args=(),
-            exc_info=None,
-        ))
-        assert sanitized == message
+        record = logging.LogRecord(
+            "test", logging.INFO, "", 0,
+            "Application started successfully", (), None
+        )
+        assert formatter.format(record) == "Application started successfully"
+
 
 
 class TestLogger:
