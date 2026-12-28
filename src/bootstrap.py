@@ -40,6 +40,7 @@ def create_application(
     # Jira connection
     jira_client = JiraClient(
         url=config.jira_url,
+        email=config.jira_email,
         token=config.jira_token,
         timeout=config.request_timeout_seconds,
         max_retries=config.max_retries,

@@ -12,6 +12,7 @@ def config(tmp_path):
     return SimpleNamespace(
         jira_url="https://example.atlassian.net",
         jira_token="test-token",
+        jira_email="test@example.com",
         jira_board_ids=["BOARD-1", "BOARD-2"],
         teams_enabled=True,
         teams_webhook_url="https://example.com/webhook",

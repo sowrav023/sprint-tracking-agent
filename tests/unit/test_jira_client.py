@@ -10,6 +10,8 @@ import logging
 import pytest
 import responses  # pip install responses (or swap for requests-mock)
 
+from requests.auth import HTTPBasicAuth
+
 
 from src.data_collection.jira_client import (
     JiraAuthError,
@@ -25,9 +27,15 @@ TOKEN = "super-secret-token"
 def client():
     return JiraClient(
         url=BASE_URL,
+        email="test@example.com",
         token=TOKEN,
     )
 
+def test_jira_uses_basic_authentication(client):
+    assert isinstance(client.session.auth, HTTPBasicAuth)
+    assert client.session.auth.username == "test@example.com"
+    assert client.session.auth.password == TOKEN
+    assert "Authorization" not in client.session.headers
 
 @responses.activate
 def test_fetch_active_sprint_success(client):
@@ -69,20 +77,32 @@ def test_fetch_active_sprint_none_when_no_active_sprint(client):
 @responses.activate
 def test_fetch_sprint_issues_with_pagination(client):
     page_1 = {
-        "total": 3,
         "issues": [
             {"key": "PROJ-1", "fields": {"summary": "A", "status": {"name": "To Do"}}},
             {"key": "PROJ-2", "fields": {"summary": "B", "status": {"name": "To Do"}}},
         ],
+        "nextPageToken": "page-2-token",
     }
+
     page_2 = {
-        "total": 3,
         "issues": [
             {"key": "PROJ-3", "fields": {"summary": "C", "status": {"name": "Done"}}},
         ],
     }
-    responses.add(responses.GET, f"{BASE_URL}/rest/api/3/search", json=page_1, status=200)
-    responses.add(responses.GET, f"{BASE_URL}/rest/api/3/search", json=page_2, status=200)
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/api/3/search/jql",
+        json=page_1,
+        status=200,
+    )
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/api/3/search/jql",
+        json=page_2,
+        status=200,
+    )
 
     issues = client.fetch_sprint_issues("1", page_size=2)
 
@@ -95,9 +115,8 @@ def test_fetch_sprint_issues_with_pagination(client):
 def test_fetch_sprint_issues_story_points_extraction(client):
     responses.add(
         responses.GET,
-        f"{BASE_URL}/rest/api/3/search",
+        f"{BASE_URL}/rest/api/3/search/jql",
         json={
-            "total": 1,
             "issues": [
                 {
                     "key": "PROJ-1",
@@ -105,14 +124,20 @@ def test_fetch_sprint_issues_story_points_extraction(client):
                         "summary": "Story",
                         "status": {"name": "In Progress"},
                         "customfield_10016": 5,
-                        "assignee": {"displayName": "Jane Doe", "accountId": "abc123"},
+                        "assignee": {
+                            "displayName": "Jane Doe",
+                            "accountId": "abc123",
+                        },
                     },
                 }
             ],
         },
         status=200,
     )
+
     issues = client.fetch_sprint_issues("1")
+
+    assert len(issues) == 1
     assert issues[0]["story_points"] == 5
     assert issues[0]["assignee"] == "Jane Doe"
 

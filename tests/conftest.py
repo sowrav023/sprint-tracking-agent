@@ -17,6 +17,7 @@ def config():
     """Provide test configuration."""
     return Settings(
         jira_url="https://test.atlassian.net",
+        jira_email="test@example.com",
         jira_token="test-token",
         jira_board_ids="TEST,PROJ",
         slack_token="xoxb-test-token",

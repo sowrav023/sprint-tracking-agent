@@ -93,12 +93,18 @@ def _map_issue_type(value: Any) -> IssueType:
     if isinstance(value, IssueType):
         return value
 
+    normalized = str(value or "Task").strip()
+
+    # Map Jira Feature to the domain Story type.
+    if normalized.lower() == "feature":
+        return IssueType.STORY
+
     try:
-        return IssueType(str(value or "Task"))
+        return IssueType(normalized)
     except ValueError:
         logger.warning(
             "Unsupported Jira issue type; defaulting to TASK",
-            jira_issue_type=str(value),
+            jira_issue_type=normalized,
         )
         return IssueType.TASK
 

@@ -27,6 +27,7 @@ from datetime import datetime
 from typing import Any, Callable, Dict, List, Optional, TypeVar
 
 import requests
+from requests.auth import HTTPBasicAuth
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry as _Urllib3Retry
 
@@ -122,6 +123,7 @@ class JiraClient:
         self,
         url: str,
         token: str,
+        email: Optional[str] = None,
         timeout: float = 30.0,
         max_retries: int = 3,
         story_points_field: Optional[str] = None,
@@ -130,6 +132,8 @@ class JiraClient:
             raise ValueError("Jira URL must use HTTPS")
         if not token:
             raise ValueError("Jira token is required")
+        if not email:
+            raise ValueError("Jira account email is required")
 
         self.base_url = url.rstrip("/")
         self._token = token  # never logged, never included in exception text
@@ -144,9 +148,10 @@ class JiraClient:
             max_retries=_Urllib3Retry(total=0),  # we handle retries ourselves
         )
         self.session.mount("https://", adapter)
+        self.session.auth = HTTPBasicAuth(email, self._token)
+
         self.session.headers.update(
             {
-                "Authorization": f"Bearer {self._token}",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
             }
@@ -239,10 +244,12 @@ class JiraClient:
             issue_data=issue_data,
         )
 
+
     def fetch_sprint_issues(self, sprint_id: str, page_size: int = 100) -> List[dict]:
-        """GET /rest/api/3/search with pagination, returns normalized issue dicts."""
+        """Fetch sprint issues using Jira enhanced JQL search with cursor pagination."""
+
         issues: List[dict] = []
-        start_at = 0
+
         fields = [
             "summary",
             "status",
@@ -254,26 +261,38 @@ class JiraClient:
             "issuetype",
         ] + list(self.STORY_POINTS_FIELD_CANDIDATES)
 
+        next_page_token = None
+
         while True:
+            params = {
+                "jql": f"sprint = {sprint_id}",
+                "maxResults": page_size,
+                "fields": fields,
+            }
+
+            if next_page_token:
+                params["nextPageToken"] = next_page_token
+
             data = self._request(
                 "GET",
-                "/rest/api/3/search",
-                params={
-                    "jql": f"sprint={sprint_id}",
-                    "startAt": start_at,
-                    "maxResults": page_size,
-                    "fields": ",".join(fields),
-                },
+                "/rest/api/3/search/jql",
+                params=params,
             )
-            batch = data.get("issues", [])
-            issues.extend(self._normalize_issue(raw) for raw in batch)
 
-            total = data.get("total", len(issues))
-            start_at += len(batch)
-            if start_at >= total or not batch:
+            batch = data.get("issues", [])
+
+            issues.extend(
+                self._normalize_issue(raw)
+                for raw in batch
+            )
+
+            next_page_token = data.get("nextPageToken")
+
+            if not next_page_token or not batch:
                 break
 
         return issues
+
 
     def fetch_issue_history(self, issue_key: str) -> List[dict]:
         """GET /rest/api/3/issue/{issueKey}/changelog — status transition history."""

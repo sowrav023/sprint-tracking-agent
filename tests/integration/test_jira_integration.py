@@ -119,6 +119,7 @@ class TestJiraIntegration:
 
         client = JiraClient(
             url="https://test.atlassian.net",
+            email="test@example.com",
             token="test-token",
         )
 
@@ -195,6 +196,7 @@ class TestJiraIntegration:
 
         client = JiraClient(
             url="https://test.atlassian.net",
+            email="test@example.com",
             token="test-token",
         )
 
@@ -383,6 +385,7 @@ class TestJiraIntegration:
 
         client = JiraClient(
             url="https://test.atlassian.net",
+            email="test@example.com",
             token="test-token",
         )
 
@@ -460,6 +463,7 @@ class TestJiraIntegration:
 
         client = JiraClient(
             url="https://test.atlassian.net",
+            email="test@example.com",
             token="test-token",
         )
 

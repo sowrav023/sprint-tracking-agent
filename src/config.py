@@ -19,6 +19,10 @@ class Settings(BaseSettings):
 
     # Jira Configuration
     jira_url: str = Field(..., description="Jira Cloud instance URL")
+    jira_email: str = Field(
+        ...,
+        description="Atlassian account email for Jira Cloud authentication",
+    )
     jira_token: str = Field(..., description="Jira API token")
     jira_board_ids: List[str] = Field(..., description="Comma-separated list of Jira board IDs")
 

@@ -124,3 +124,19 @@ def test_invalid_required_date_raises_error(jira_sprint):
 
     with pytest.raises(ValueError):
         map_jira_sprint(jira_sprint, board_id="10")
+
+
+def test_feature_issue_type_maps_to_story(jira_issue):
+    jira_issue["issue_type"] = "Feature"
+
+    issue = map_jira_issue(jira_issue, "101")
+
+    assert issue.issue_type == IssueType.STORY
+
+
+def test_idea_status_maps_to_todo(jira_issue):
+    jira_issue["status"] = "Idea"
+
+    issue = map_jira_issue(jira_issue, "101")
+
+    assert issue.status == IssueStatus.TODO
