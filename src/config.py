@@ -3,7 +3,6 @@
 from pathlib import Path
 from typing import List, Optional
 
-from dotenv import load_dotenv
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -54,6 +53,31 @@ class Settings(BaseSettings):
         description="Enable Microsoft Teams notifications",
     )
 
+    # Gmail Email Notification Configuration
+    gmail_enabled: bool = Field(
+        default=False,
+        description="Enable Gmail email notifications",
+    )
+    gmail_address: Optional[str] = Field(
+        default=None,
+        description="Gmail sender address",
+    )
+    gmail_app_password: Optional[str] = Field(
+        default=None,
+        description="Gmail App Password (stored only in .env)",
+    )
+    email_recipients: List[str] = Field(
+        default_factory=list,
+        description="Comma-separated email recipients",
+    )
+    smtp_host: str = Field(
+        default="smtp.gmail.com",
+        description="SMTP server hostname",
+    )
+    smtp_port: int = Field(
+        default=587,
+        description="SMTP server port",
+    )
     # Scheduling Configuration
     standup_time: str = Field(default="09:00", description="Time to generate daily standup (HH:MM)")
     standup_timezone: str = Field(default="UTC", description="Timezone for scheduling")
@@ -92,21 +116,43 @@ class Settings(BaseSettings):
             return [item.strip() for item in value.split(",") if item.strip()]
         return value
 
+    @field_validator("email_recipients", mode="before")
+    @classmethod
+    def parse_email_recipients(cls, value):
+        """Parse comma-separated email recipients."""
+        if isinstance(value, list):
+            return value
+        if isinstance(value, str):
+            if not value.strip():
+                return []
+            return [
+                item.strip()
+                for item in value.split(",")
+                if item.strip()
+            ]
+        return value
+
     @field_validator("standup_time")
     @classmethod
     def validate_time_format(cls, value: str) -> str:
         """Validate time format HH:MM."""
         try:
-            parts = value.split(":")
-            if len(parts) != 2:
+            if (
+                len(value) != 5
+                or value[2] != ":"
+                or not value[:2].isdigit()
+                or not value[3:].isdigit()
+            ):
                 raise ValueError("Time must be in HH:MM format")
 
-            hour, minute = int(parts[0]), int(parts[1])
+            hour = int(value[:2])
+            minute = int(value[3:])
 
             if not (0 <= hour < 24 and 0 <= minute < 60):
                 raise ValueError("Invalid hour or minute")
 
             return value
+
         except (ValueError, AttributeError) as e:
             raise ValueError(f"Invalid time format: {e}") from e
 
@@ -136,13 +182,8 @@ class Settings(BaseSettings):
         ]:
             Path(path).mkdir(parents=True, exist_ok=True)
 
-
 def load_config() -> Settings:
     """Load configuration from environment variables and .env file."""
-    env_file = Path(".env")
-    if env_file.exists():
-        load_dotenv(env_file)
-
     try:
         settings = Settings()
         settings.create_directories()

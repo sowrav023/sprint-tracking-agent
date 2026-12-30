@@ -6,6 +6,7 @@ from typing import Callable, Dict, List, Optional
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from src.logger import get_logger
 
@@ -123,19 +124,10 @@ class Scheduler:
         func: Callable,
         hour: int,
         minute: int = 0,
+        timezone: Optional[str] = None,
     ) -> None:
-        """
-        Schedule a daily task to run at a specific time.
+        """Schedule a task to run daily at a specific time and timezone."""
 
-        Args:
-            task_id: Unique identifier for the task
-            func: Callable to execute
-            hour: Hour (0-23) to run the task
-            minute: Minute (0-59) to run the task
-
-        Raises:
-            ValueError: If task_id already exists or time is invalid
-        """
         if task_id in self.jobs:
             raise ValueError(f"Task {task_id} already scheduled")
 
@@ -145,10 +137,21 @@ class Scheduler:
         if not (0 <= minute <= 59):
             raise ValueError("minute must be between 0 and 59")
 
+        tz = None
+        if timezone:
+            try:
+                tz = ZoneInfo(timezone)
+            except (ZoneInfoNotFoundError, ValueError) as e:
+                raise ValueError(f"Invalid timezone: {timezone}") from e
+
         try:
             job = self.scheduler.add_job(
                 func,
-                trigger=CronTrigger(hour=hour, minute=minute),
+                trigger=CronTrigger(
+                    hour=hour,
+                    minute=minute,
+                    timezone=tz,
+                ),
                 id=task_id,
                 name=task_id,
                 replace_existing=False,
@@ -159,6 +162,7 @@ class Scheduler:
                 "func": func,
                 "hour": hour,
                 "minute": minute,
+                "timezone": timezone or "scheduler_default",
                 "created_at": datetime.now(),
                 "last_run": None,
                 "next_run": getattr(job, "next_run_time", None),
@@ -169,6 +173,7 @@ class Scheduler:
                 task_id=task_id,
                 hour=hour,
                 minute=minute,
+                timezone=timezone or "scheduler_default",
             )
 
         except Exception as e:

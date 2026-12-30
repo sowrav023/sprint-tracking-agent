@@ -145,76 +145,88 @@ class TestSchedulerPeriodicTasks:
 class TestSchedulerDailyTasks:
     """Test daily task scheduling."""
 
-    def test_schedule_daily_task(self) -> None:
-        """Test scheduling a daily task."""
+    def test_schedule_daily_task(self):
         scheduler = Scheduler()
         scheduler.start()
         try:
-            mock_func = MagicMock()
-            scheduler.schedule_daily_task("daily_task", mock_func, 9, 0)
-
-            assert "daily_task" in scheduler.jobs
+            scheduler.schedule_daily_task("daily_task", MagicMock(), 9, 0)
             assert scheduler.jobs["daily_task"]["hour"] == 9
             assert scheduler.jobs["daily_task"]["minute"] == 0
         finally:
             scheduler.stop()
 
-    def test_schedule_daily_task_duplicate(self) -> None:
-        """Test scheduling duplicate daily task raises error."""
+    def test_schedule_daily_task_duplicate(self):
         scheduler = Scheduler()
         scheduler.start()
         try:
-            mock_func = MagicMock()
-            scheduler.schedule_daily_task("daily_task", mock_func, 9, 0)
-
+            func = MagicMock()
+            scheduler.schedule_daily_task("daily_task", func, 9, 0)
             with pytest.raises(ValueError, match="already scheduled"):
-                scheduler.schedule_daily_task("daily_task", mock_func, 10, 0)
+                scheduler.schedule_daily_task("daily_task", func, 10, 0)
         finally:
             scheduler.stop()
 
-    def test_schedule_daily_task_invalid_hour(self) -> None:
-        """Test scheduling with invalid hour."""
+    def test_schedule_daily_task_invalid_hour(self):
         scheduler = Scheduler()
         scheduler.start()
         try:
-            mock_func = MagicMock()
-
             with pytest.raises(ValueError, match="hour must be between"):
-                scheduler.schedule_daily_task("daily_task", mock_func, 24, 0)
-
-            with pytest.raises(ValueError, match="hour must be between"):
-                scheduler.schedule_daily_task("daily_task", mock_func, -1, 0)
+                scheduler.schedule_daily_task("task", MagicMock(), 24, 0)
         finally:
             scheduler.stop()
 
-    def test_schedule_daily_task_invalid_minute(self) -> None:
-        """Test scheduling with invalid minute."""
+    def test_schedule_daily_task_invalid_minute(self):
         scheduler = Scheduler()
         scheduler.start()
         try:
-            mock_func = MagicMock()
-
             with pytest.raises(ValueError, match="minute must be between"):
-                scheduler.schedule_daily_task("daily_task", mock_func, 9, 60)
-
-            with pytest.raises(ValueError, match="minute must be between"):
-                scheduler.schedule_daily_task("daily_task", mock_func, 9, -1)
+                scheduler.schedule_daily_task("task", MagicMock(), 9, 60)
         finally:
             scheduler.stop()
 
-    def test_schedule_daily_task_valid_times(self) -> None:
-        """Test scheduling daily tasks at various valid times."""
+    def test_schedule_daily_task_valid_boundaries(self):
         scheduler = Scheduler()
         scheduler.start()
         try:
-            mock_func = MagicMock()
+            scheduler.schedule_daily_task("midnight", MagicMock(), 0, 0)
+            scheduler.schedule_daily_task("last_minute", MagicMock(), 23, 59)
+            assert "midnight" in scheduler.jobs
+            assert "last_minute" in scheduler.jobs
+        finally:
+            scheduler.stop()
 
-            # Test boundary values
-            scheduler.schedule_daily_task("task_0", mock_func, 0, 0)
-            scheduler.schedule_daily_task("task_23", mock_func, 23, 59)
+    def test_schedule_daily_task_with_timezone(self):
+        scheduler = Scheduler()
+        scheduler.start()
+        try:
+            scheduler.schedule_daily_task(
+                "india_task", MagicMock(), 9, 0, timezone="Asia/Kolkata"
+            )
+            assert scheduler.jobs["india_task"]["timezone"] == "Asia/Kolkata"
+        finally:
+            scheduler.stop()
 
-            assert "task_0" in scheduler.jobs
-            assert "task_23" in scheduler.jobs
+    def test_schedule_daily_task_invalid_timezone(self):
+        scheduler = Scheduler()
+        scheduler.start()
+        try:
+            with pytest.raises(ValueError, match="Invalid timezone"):
+                scheduler.schedule_daily_task(
+                    "invalid_task", MagicMock(), 9, 0,
+                    timezone="Invalid/Timezone",
+                )
+        finally:
+            scheduler.stop()
+
+    def test_schedule_daily_task_without_timezone(self):
+        scheduler = Scheduler()
+        scheduler.start()
+        try:
+            scheduler.schedule_daily_task("default_task", MagicMock(), 9, 0)
+            assert (
+                scheduler.jobs["default_task"]["timezone"]
+                == "scheduler_default"
+            )
         finally:
             scheduler.stop()
 

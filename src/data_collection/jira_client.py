@@ -315,6 +315,36 @@ class JiraClient:
                 break
 
         return histories
+    def fetch_issue_comments(
+        self,
+        issue_key: str,
+        page_size: int = 100,
+    ) -> List[dict]:
+        """Fetch all comments for a Jira issue using pagination."""
+
+        comments: List[dict] = []
+        start_at = 0
+
+        while True:
+            data = self._request(
+                "GET",
+                f"/rest/api/3/issue/{issue_key}/comment",
+                params={
+                    "startAt": start_at,
+                    "maxResults": page_size,
+                },
+            )
+
+            batch = data.get("comments", [])
+            comments.extend(batch)
+
+            total = data.get("total", len(comments))
+            start_at += len(batch)
+
+            if start_at >= total or not batch:
+                break
+
+        return comments
 
     def fetch_team_capacity(self, sprint_id: str) -> Dict[str, TeamMember]:
         """Derive per-assignee load from the sprint's current issues."""

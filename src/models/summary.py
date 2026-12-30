@@ -28,6 +28,10 @@ class DailySummary(BaseModel):
     spillover_risk: str = Field(default="Low", description="Spillover risk level")
     jira_board_url: Optional[str] = Field(default=None, description="Link to Jira sprint board")
     metrics: dict = Field(default_factory=dict, description="Additional metrics")
+    comment_findings: List[dict] = Field(
+        default_factory=list,
+        description="Blockers, risks, dependencies and action items detected in Jira comments",
+    )
 
 
 class Retrospective(BaseModel):

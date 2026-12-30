@@ -39,6 +39,7 @@ class ReportGenerator:
         alerts: List[Alert],
         previous_summary: Optional[DailySummary] = None,
         jira_board_url: Optional[str] = None,
+        comment_findings: Optional[List[Dict]] = None,
     ) -> DailySummary:
         """
         Generate daily standup report.
@@ -50,6 +51,7 @@ class ReportGenerator:
             alerts: List of generated alerts
             previous_summary: Previous day's summary for comparison
             jira_board_url: URL to Jira sprint board
+            comment_findings=comment_findings or [],
 
         Returns:
             DailySummary object
@@ -396,6 +398,7 @@ class ReportGenerator:
             "stale_issues": len(summary.stale_issues),
             "at_risk_issues": len(summary.at_risk_issues),
             "overloaded_engineers": len(summary.overloaded_engineers),
+            "comment_findings": len(summary.comment_findings),
         }
 
     def get_retrospective_summary(self, retrospective: Retrospective) -> Dict:

@@ -1,20 +1,20 @@
 
 """Production bootstrap for the Sprint Tracking Agent."""
 
-from pathlib import Path
 from typing import Optional
 
 from src.config import Settings, get_config
 from src.application import SprintTrackingApplication
 from src.alerts.alert_engine import AlertEngine
 from src.analysis.blocker_detector import BlockerDetector
+from src.analysis.comment_analyzer import CommentAnalyzer
 from src.analysis.health_calculator import HealthCalculator
+from src.analysis.retrospective_analyzer import RetrospectiveAnalyzer
 from src.data_collection.jira_client import JiraClient
+from src.reporting.report_generator import ReportGenerator
 from src.scheduler import Scheduler
-from src.services.teams_notification_service import TeamsNotificationService
+from src.services.email_notification_service import EmailNotificationService
 from src.state_manager.sprint_state_manager import SprintStateManager
-from src.teams_integration.teams_client import TeamsClient
-from src.teams_integration.teams_message_queue import TeamsMessageQueue
 
 
 def create_application(
@@ -26,16 +26,6 @@ def create_application(
 
     if not config.jira_board_ids:
         raise ValueError("At least one Jira board ID must be configured")
-
-    if not config.teams_enabled:
-        raise ValueError(
-            "Microsoft Teams is disabled. Set TEAMS_ENABLED=true."
-        )
-
-    if not config.teams_webhook_url:
-        raise ValueError(
-            "Teams is enabled but TEAMS_WEBHOOK_URL is missing."
-        )
 
     # Jira connection
     jira_client = JiraClient(
@@ -55,25 +45,42 @@ def create_application(
     health_calculator = HealthCalculator()
     blocker_detector = BlockerDetector()
     alert_engine = AlertEngine(state_manager)
+    comment_analyzer = CommentAnalyzer()
 
-    # Persistent Teams notification queue
-    queue_path = Path(config.history_storage_path) / "teams_queue"
-
-    message_queue = TeamsMessageQueue(
-        persistence_dir=str(queue_path),
+    # Sprint reporting
+    retrospective_analyzer = RetrospectiveAnalyzer()
+    report_generator = ReportGenerator(
+        health_calculator=health_calculator,
+        blocker_detector=blocker_detector,
+        retrospective_analyzer=retrospective_analyzer,
     )
 
-    # Teams notification service
-    teams_client = TeamsClient(
-        webhook_url=config.teams_webhook_url,
-        timeout=config.request_timeout_seconds,
-    )
+    # Gmail notifications are optional.
+    email_notification_service = None
 
-    teams_notification_service = TeamsNotificationService(
-        teams_client=teams_client,
-        message_queue=message_queue,
-        max_retries=config.max_retries,
-    )
+    if getattr(config, "gmail_enabled", False):
+        gmail_address = getattr(config, "gmail_address", None)
+        gmail_app_password = getattr(config, "gmail_app_password", None)
+        email_recipients = getattr(config, "email_recipients", [])
+
+        if not gmail_address or not gmail_app_password:
+            raise ValueError(
+                "Gmail is enabled but GMAIL_ADDRESS or "
+                "GMAIL_APP_PASSWORD is missing."
+            )
+
+        if not email_recipients:
+            raise ValueError(
+                "Gmail is enabled but EMAIL_RECIPIENTS is empty."
+            )
+
+        email_notification_service = EmailNotificationService(
+            gmail_address=gmail_address,
+            app_password=gmail_app_password,
+            recipients=email_recipients,
+            smtp_host=getattr(config, "smtp_host", "smtp.gmail.com"),
+            smtp_port=getattr(config, "smtp_port", 587),
+        )
 
     # Scheduler
     scheduler = Scheduler()
@@ -84,10 +91,13 @@ def create_application(
         health_calculator=health_calculator,
         blocker_detector=blocker_detector,
         alert_engine=alert_engine,
-        teams_notification_service=teams_notification_service,
+        email_notification_service=email_notification_service,
+        comment_analyzer=comment_analyzer,
+        report_generator=report_generator,
         scheduler=scheduler,
+        standup_time=config.standup_time,
+        standup_timezone=config.standup_timezone,
     )
-
 
 def start_application(
     config: Optional[Settings] = None,

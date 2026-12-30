@@ -141,6 +141,61 @@ def test_fetch_sprint_issues_story_points_extraction(client):
     assert issues[0]["story_points"] == 5
     assert issues[0]["assignee"] == "Jane Doe"
 
+@responses.activate
+def test_fetch_issue_comments_with_pagination(client):
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/api/3/issue/PROJ-1/comment",
+        json={
+            "startAt": 0,
+            "maxResults": 2,
+            "total": 3,
+            "comments": [
+                {"id": "1", "body": "Blocked by API dependency"},
+                {"id": "2", "body": "Waiting for QA"},
+            ],
+        },
+        status=200,
+    )
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/api/3/issue/PROJ-1/comment",
+        json={
+            "startAt": 2,
+            "maxResults": 2,
+            "total": 3,
+            "comments": [
+                {"id": "3", "body": "Fix completed"},
+            ],
+        },
+        status=200,
+    )
+
+    comments = client.fetch_issue_comments("PROJ-1", page_size=2)
+
+    assert len(comments) == 3
+    assert [comment["id"] for comment in comments] == ["1", "2", "3"]
+
+
+@responses.activate
+def test_fetch_issue_comments_when_no_comments(client):
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/api/3/issue/PROJ-1/comment",
+        json={
+            "startAt": 0,
+            "maxResults": 100,
+            "total": 0,
+            "comments": [],
+        },
+        status=200,
+    )
+
+    comments = client.fetch_issue_comments("PROJ-1")
+
+    assert comments == []
+
 
 @responses.activate
 def test_auth_error_raises_jira_auth_error(client):

@@ -135,3 +135,7 @@ data/
 logs/
 *.pid
 .kiro_tmp/
+
+# Gmail OAuth credentials
+credentials.json
+token.json

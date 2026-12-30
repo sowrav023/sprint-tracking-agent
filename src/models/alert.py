@@ -1,10 +1,10 @@
 """Alert data model."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AlertType(str, Enum):
@@ -37,7 +37,7 @@ class Alert(BaseModel):
     board_id: str = Field(..., description="Board ID")
     alert_type: AlertType = Field(..., description="Alert type")
     severity: AlertSeverity = Field(..., description="Alert severity")
-    timestamp: datetime = Field(default_factory=datetime.utcnow, description="Alert timestamp")
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc),description="Alert timestamp",)
     issue_key: Optional[str] = Field(default=None, description="Related issue key")
     message: str = Field(..., description="Alert message")
     recommended_action: str = Field(..., description="Recommended action")
@@ -47,10 +47,7 @@ class Alert(BaseModel):
     resolved: bool = Field(default=False, description="Whether alert is resolved")
     resolved_at: Optional[datetime] = Field(default=None, description="Resolution timestamp")
 
-    class Config:
-        """Pydantic config."""
-
-        use_enum_values = False
+    model_config = ConfigDict(use_enum_values=False)
 
     def is_critical(self) -> bool:
         """Check if alert is critical."""
@@ -58,11 +55,20 @@ class Alert(BaseModel):
 
     def is_high_priority(self) -> bool:
         """Check if alert is high priority."""
-        return self.severity in [AlertSeverity.CRITICAL, AlertSeverity.HIGH]
+        return self.severity in [
+            AlertSeverity.CRITICAL,
+            AlertSeverity.HIGH,
+        ]
 
     def age_in_hours(self) -> int:
         """Get alert age in hours."""
-        delta = datetime.utcnow() - self.timestamp
+
+        now = datetime.now(timezone.utc)
+
+        if self.timestamp.tzinfo is None:
+            now = now.replace(tzinfo=None)
+
+        delta = now - self.timestamp
         return int(delta.total_seconds() / 3600)
 
     def is_recent(self, threshold_hours: int = 4) -> bool:
