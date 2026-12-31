@@ -2,7 +2,7 @@
 Jira API client for the Sprint Tracking Agent.
 
 Implements Task 3.1-3.5 from NEXT_STEPS.md:
-- Token-based authentication (Bearer token, never logged)
+- Jira Cloud API-token authentication using HTTP Basic Auth
 - Sprint fetching (GET /rest/api/3/board/{boardId}/sprint)
 - Issue fetching with pagination (GET /rest/api/3/search)
 - Error handling + exponential backoff for 401 / 429 / 5xx / timeouts
