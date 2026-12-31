@@ -440,3 +440,107 @@ class TestHealthCalculation:
 
         assert health.health_score < 75
         assert health.blocked_issues_count >= 1
+
+class TestSprintModelIntegration:
+    """Test health calculator integration with Sprint and Issue models."""
+
+    def test_blocked_issue_detected_from_blocked_reason(self):
+        calc = HealthCalculator()
+
+        issue = Issue(
+            key="TEST-10",
+            summary="API authentication failure",
+            status=IssueStatus.IN_PROGRESS,
+            blocked_reason="Waiting for external API access",
+            story_points=5,
+        )
+
+        sprint = Sprint(
+            id="10",
+            name="Sprint 10",
+            board_id="TEST",
+            start_date=datetime.utcnow(),
+            end_date=datetime.utcnow() + timedelta(days=7),
+            state=SprintState.ACTIVE,
+            issues=[issue],
+        )
+
+        health = calc.calculate_health(sprint)
+
+        assert health.blocked_issues_count == 1
+        assert health.health_score == 0
+
+    def test_blocked_issue_detected_from_label(self):
+        calc = HealthCalculator()
+
+        issue = Issue(
+            key="TEST-11",
+            summary="Database issue",
+            status=IssueStatus.IN_PROGRESS,
+            labels=["blocked"],
+            story_points=5,
+        )
+
+        sprint = Sprint(
+            id="11",
+            name="Sprint 11",
+            board_id="TEST",
+            start_date=datetime.utcnow(),
+            end_date=datetime.utcnow() + timedelta(days=7),
+            state=SprintState.ACTIVE,
+            issues=[issue],
+        )
+
+        health = calc.calculate_health(sprint)
+
+        assert health.blocked_issues_count == 1
+
+    def test_stagnant_issue_count_is_calculated(self):
+        calc = HealthCalculator()
+
+        issue = Issue(
+            key="TEST-12",
+            summary="Stagnant issue",
+            status=IssueStatus.IN_PROGRESS,
+            story_points=5,
+            status_changed_date=datetime.utcnow() - timedelta(hours=48),
+        )
+
+        sprint = Sprint(
+            id="12",
+            name="Sprint 12",
+            board_id="TEST",
+            start_date=datetime.utcnow() - timedelta(days=5),
+            end_date=datetime.utcnow() + timedelta(days=5),
+            state=SprintState.ACTIVE,
+            issues=[issue],
+        )
+
+        health = calc.calculate_health(sprint)
+
+        assert health.stagnant_issues_count == 1
+
+    def test_overdue_issue_count_is_calculated(self):
+        calc = HealthCalculator()
+
+        issue = Issue(
+            key="TEST-13",
+            summary="Old unresolved issue",
+            status=IssueStatus.IN_PROGRESS,
+            story_points=5,
+            created_date=datetime.utcnow() - timedelta(days=5),
+        )
+
+        sprint = Sprint(
+            id="13",
+            name="Sprint 13",
+            board_id="TEST",
+            start_date=datetime.utcnow() - timedelta(days=5),
+            end_date=datetime.utcnow() + timedelta(days=5),
+            state=SprintState.ACTIVE,
+            issues=[issue],
+        )
+
+        health = calc.calculate_health(sprint)
+
+        assert health.overdue_issues_count == 1

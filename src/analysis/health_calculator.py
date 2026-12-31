@@ -332,62 +332,64 @@ class HealthCalculator:
             min(100.0, probability),
         )
 
-    def calculate_health_score(
+
+    def _count_issue_condition(
         self,
         sprint,
+        method_name: str,
     ) -> int:
-        """Calculate overall health score."""
+        """Count issues matching an Issue model condition."""
 
-        completion = int(self._calculate_completion_percentage(sprint))
+        issues = getattr(sprint, "issues", []) or []
+        count = 0
 
-        blocked_raw = getattr(
+        for issue in issues:
+            condition = getattr(issue, method_name, None)
+
+            if callable(condition):
+                try:
+                    if condition():
+                        count += 1
+                except (TypeError, ValueError):
+                    continue
+
+        return count
+
+    def _get_blocked_issue_count(self, sprint) -> int:
+        """Get blocked issue count using the Sprint model."""
+
+        get_blocked = getattr(
             sprint,
-            "blocked_issues",
+            "get_blocked_issues",
             None,
         )
+
+        if callable(get_blocked):
+            return len(get_blocked() or [])
+
+        blocked_raw = getattr(sprint, "blocked_issues", None)
 
         if blocked_raw is None:
             blocked_raw = getattr(
                 sprint,
                 "blocked_issue_count",
-                None,
+                0,
             )
 
-        if blocked_raw is None:
-            blocked_raw = getattr(
-                sprint,
-                "blocked_count",
-                [],
-            )
+        return self._safe_count(blocked_raw)
 
-        blocked_count = self._safe_count(blocked_raw)
+    def calculate_health_score(self, sprint) -> int:
+        """Calculate overall health score."""
 
-        # fallback detection from issue statuses
-        if blocked_count == 0:
-            issues = getattr(
-                sprint,
-                "issues",
-                [],
-            )
+        completion = int(
+            self._calculate_completion_percentage(sprint)
+        )
 
-            for issue in issues:
-                status = str(
-                    getattr(
-                        getattr(issue, "status", ""),
-                        "value",
-                        getattr(issue, "status", ""),
-                    )
-                ).lower()
-
-                if "block" in status:
-                    blocked_count += 1
+        blocked_count = self._get_blocked_issue_count(sprint)
 
         score = completion - (blocked_count * 30)
 
-        return max(
-            0,
-            min(100, score),
-        )
+        return max(0, min(100, score))
 
     def calculate_health(
         self,
@@ -426,104 +428,49 @@ class HealthCalculator:
             days_remaining=days_remaining,
         )
 
-        blocked_raw = getattr(
+        blocked_count = self._get_blocked_issue_count(sprint)
+
+        stagnant_raw = getattr(
             sprint,
-            "blocked_issues",
+            "stagnant_issues",
             None,
         )
 
-        if blocked_raw is None:
-            blocked_raw = getattr(
+        if stagnant_raw is None:
+            stagnant_count = self._count_issue_condition(
                 sprint,
-                "blocked_issue_count",
-                None,
+                "is_stagnant",
             )
+        else:
+            stagnant_count = self._safe_count(stagnant_raw)
 
-        if blocked_raw is None:
-            blocked_raw = getattr(
-                sprint,
-                "blocked_count",
-                [],
-            )
-
-        blocked_count = self._safe_count(blocked_raw)
-
-        # fallback detection from issue statuses
-        if blocked_count == 0:
-            issues = getattr(
-                sprint,
-                "issues",
-                [],
-            )
-
-            for issue in issues:
-                status = str(
-                    getattr(
-                        getattr(issue, "status", ""),
-                        "value",
-                        getattr(issue, "status", ""),
-                    )
-                ).lower()
-
-                if "block" in status:
-                    blocked_count += 1
-
-        stagnant_count = self._safe_count(
-            getattr(
-                sprint,
-                "stagnant_issues",
-                [],
-            )
+        overdue_raw = getattr(
+            sprint,
+            "overdue_issues",
+            None,
         )
 
-        overdue_count = self._safe_count(
-            getattr(
+        if overdue_raw is None:
+            overdue_count = self._count_issue_condition(
                 sprint,
-                "overdue_issues",
-                [],
+                "is_overdue",
             )
-        )
+        else:
+            overdue_count = self._safe_count(overdue_raw)
 
         unassigned_count = self._safe_count(
-            getattr(
-                sprint,
-                "unassigned_issues",
-                [],
-            )
-        )
-
-        risk_count = self._safe_count(
-            getattr(
-                sprint,
-                "risk_issues",
-                [],
-            )
+            getattr(sprint, "unassigned_issues", [])
         )
 
         return SprintHealth(
-            sprint_id=str(
-                getattr(
-                    sprint,
-                    "id",
-                    "",
-                )
-            ),
-            board_id=str(
-                getattr(
-                    sprint,
-                    "board_id",
-                    "",
-                )
-            ),
+            sprint_id=str(getattr(sprint, "id", "")),
+            board_id=str(getattr(sprint, "board_id", "")),
             health_score=int(score),
             completion_percentage=float(completion_pct),
             classification=classification,
             velocity_trend=float(velocity_trend),
             blocked_issues_count=int(blocked_count),
-            stagnant_issues_count=max(
-                int(stagnant_count),
-                int(risk_count),
-            ),
+            stagnant_issues_count=int(stagnant_count),
             overdue_issues_count=int(overdue_count),
             unassigned_issues_count=int(unassigned_count),
             team_workload_balance=float(workload_balance),
