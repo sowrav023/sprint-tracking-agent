@@ -149,3 +149,58 @@ def test_evidence_is_preserved():
     assert blocker["comment"] == comments[0]["body"]
     assert blocker["evidence"]
     assert blocker["confidence"] == "medium"
+
+def test_credentials_alone_should_not_be_blocker():
+    analyzer = CommentAnalyzer()
+
+    comments = [{
+        "body": "The credentials configuration has been completed successfully."
+    }]
+
+    findings = analyzer.analyze_comments("PROJ-12", comments)
+
+    assert not any(
+        f["category"] == "blocker"
+        for f in findings
+    )
+
+def test_negated_conditions_should_not_create_findings():
+    analyzer = CommentAnalyzer()
+
+    comments = [{
+        "body": (
+            "Deployment is not delayed. "
+            "The issue is no longer blocked. "
+            "There is no risk of failure."
+        )
+    }]
+
+    findings = analyzer.analyze_comments("PROJ-13", comments)
+
+    from pprint import pprint
+
+    print("\nACTUAL FINDINGS:")
+    pprint(findings, sort_dicts=False)
+
+    active_categories = {"blocker", "delay", "risk"}
+
+    assert not any(
+        finding["category"] in active_categories
+        for finding in findings
+    )
+def test_negated_and_active_conditions_in_same_comment():
+    analyzer = CommentAnalyzer()
+
+    comments = [{
+        "body": (
+            "Deployment is not delayed, "
+            "but payment processing is blocked."
+        )
+    }]
+
+    findings = analyzer.analyze_comments("PROJ-14", comments)
+
+    categories = {finding["category"] for finding in findings}
+
+    assert "blocker" in categories
+    assert "delay" not in categories

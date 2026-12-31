@@ -38,6 +38,7 @@ class IssueStatus(str, Enum):
         mapping = {
             "to do": cls.TODO,
             "todo": cls.TODO,
+            "idea": cls.TODO,
             "in progress": cls.IN_PROGRESS,
             "in_progress": cls.IN_PROGRESS,
             "in review": cls.IN_REVIEW,

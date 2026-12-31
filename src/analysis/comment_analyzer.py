@@ -17,7 +17,6 @@ class CommentAnalyzer:
             r"\bcannot proceed\b",
             r"\bunable to proceed\b",
             r"\baccess denied\b",
-            r"\bcredentials?\b",
             r"\bdependency unavailable\b",
         ],
         "risk": [
@@ -123,14 +122,48 @@ class CommentAnalyzer:
 
         return findings
 
+    def _is_negated(self, text: str, match_start: int) -> bool:
+        """Check whether a matched phrase is negated in its local clause."""
+
+        preceding_text = text[:match_start]
+
+        # Restrict negation detection to the current clause.
+        boundaries = list(
+            re.finditer(r"[,;.!?]|\bbut\b|\bhowever\b|\byet\b", preceding_text)
+        )
+
+        if boundaries:
+            preceding_text = preceding_text[boundaries[-1].end():]
+
+        negation_pattern = (
+            r"\bnot\b"
+            r"|\bno longer\b"
+            r"|\bno\b"
+            r"|\bnever\b"
+            r"|\bwithout\b"
+            r"|\bisn't\b"
+            r"|\baren't\b"
+            r"|\bwasn't\b"
+            r"|\bweren't\b"
+        )
+
+        return bool(re.search(negation_pattern, preceding_text, re.IGNORECASE))
+
     def _classify(self, text: str) -> List[str]:
-        """Return categories whose patterns match the comment."""
+        """Return categories whose patterns match non-negated phrases."""
 
         categories = []
 
         for category, patterns in self.CATEGORIES.items():
-            if any(re.search(pattern, text) for pattern in patterns):
-                categories.append(category)
+            for pattern in patterns:
+                matches = re.finditer(pattern, text, re.IGNORECASE)
+
+                if any(
+                    not self._is_negated(text, match.start())
+                    for match in matches
+                ):
+                    categories.append(category)
+                    break
 
         return categories
 
