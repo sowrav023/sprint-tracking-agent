@@ -25,10 +25,10 @@ class Settings(BaseSettings):
     jira_token: str = Field(..., description="Jira API token")
     jira_board_ids: List[str] = Field(..., description="Comma-separated list of Jira board IDs")
 
-       # Slack Configuration
+    # Slack Configuration
     slack_token: Optional[str] = Field(
         default=None,
-        description="Slack bot token (optional when using Teams)",
+        description="Slack bot token (optional)",
     )
     slack_channel_standup: str = Field(
         default="#engineering",
@@ -99,10 +99,31 @@ class Settings(BaseSettings):
     log_path: str = Field(default="./logs", description="Path for log files")
 
     # Performance Configuration
-    max_concurrent_boards: int = Field(default=10, description="Max concurrent board fetches")
-    request_timeout_seconds: int = Field(default=30, description="HTTP request timeout")
-    max_retries: int = Field(default=3, description="Max API retry attempts")
-    retry_backoff_factor: float = Field(default=2.0, description="Exponential backoff factor")
+        # Performance Configuration
+    max_concurrent_boards: int = Field(
+        default=10,
+        ge=1,
+        le=100,
+        description="Max concurrent board fetches",
+    )
+    request_timeout_seconds: int = Field(
+        default=30,
+        ge=1,
+        le=300,
+        description="HTTP request timeout",
+    )
+    max_retries: int = Field(
+        default=3,
+        ge=0,
+        le=10,
+        description="Max API retry attempts",
+    )
+    retry_backoff_factor: float = Field(
+        default=2.0,
+        gt=0,
+        le=10,
+        description="Exponential backoff factor",
+    )
 
     @field_validator("jira_board_ids", mode="before")
     @classmethod

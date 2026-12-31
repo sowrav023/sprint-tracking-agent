@@ -108,3 +108,23 @@ def test_get_config_caches_instance(monkeypatch, valid_settings):
     assert first is second
 
     reset_config()
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("max_concurrent_boards", 0),
+        ("max_concurrent_boards", 101),
+        ("request_timeout_seconds", 0),
+        ("request_timeout_seconds", 301),
+        ("max_retries", -1),
+        ("max_retries", 11),
+        ("retry_backoff_factor", 0),
+        ("retry_backoff_factor", -1),
+        ("retry_backoff_factor", 11),
+    ],
+)
+def test_invalid_performance_configuration(field, value, valid_settings):
+    valid_settings[field] = value
+
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, **valid_settings)
