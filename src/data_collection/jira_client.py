@@ -20,6 +20,7 @@ from src.data_collection.sprint_mapper import map_jira_sprint
 
 import logging
 import random
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -57,7 +58,10 @@ def retry_with_backoff(
             last_exc = exc
             if attempt == max_retries or not retry_on(exc):
                 raise
-            sleep_for = delay + random.uniform(0, delay * 0.1)
+            if isinstance(exc, _RateLimitedTransient):
+                sleep_for = exc.retry_after
+            else:
+                sleep_for = delay + random.uniform(0, delay * 0.1)
             logger.warning(
                 "jira_client retry %s/%s after error: %s (sleeping %.1fs)",
                 attempt + 1,
@@ -139,6 +143,7 @@ class JiraClient:
         self._token = token  # never logged, never included in exception text
         self.timeout = timeout
         self.max_retries = max_retries
+        self._thread_local = threading.local()
         self.story_points_field = story_points_field
 
         self.session = requests.Session()
@@ -157,6 +162,67 @@ class JiraClient:
             }
         )
 
+    def _get_session(self) -> requests.Session:
+        """Return a session dedicated to the current thread."""
+
+        session = getattr(self._thread_local, "session", None)
+
+        if session is None:
+            session = requests.Session()
+
+            adapter = HTTPAdapter(
+                pool_connections=10,
+                pool_maxsize=10,
+                max_retries=_Urllib3Retry(total=0),
+            )
+
+            session.mount("https://", adapter)
+            session.auth = self.session.auth
+            session.headers.update(self.session.headers)
+
+            self._thread_local.session = session
+
+        return session
+
+    def _close_thread_session(self) -> None:
+        """Close and remove the current thread's Jira session."""
+
+        session = getattr(self._thread_local, "session", None)
+
+        if session is not None:
+            session.close()
+            del self._thread_local.session
+
+    def close(self) -> None:
+        """Close the main Jira session and current thread session."""
+
+        self._close_thread_session()
+
+        if self.session is not None:
+            self.session.close()
+            self.session = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_value, traceback):
+        self.close()
+
+    def _fetch_board_worker(
+        self,
+        board_id: str,
+        include_issues: bool,
+    ):
+        """Fetch one board and always close its thread-local session."""
+
+        try:
+            return self.fetch_active_sprint(
+                board_id,
+                include_issues=include_issues,
+            )
+        finally:
+            self._close_thread_session()
+
     # -- internal request plumbing ------------------------------------- #
 
     def _request(self, method: str, path: str, **kwargs) -> dict:
@@ -167,17 +233,28 @@ class JiraClient:
         url = f"{self.base_url}{path}"
 
         def _do_call() -> dict:
-            response = self.session.request(method, url, timeout=self.timeout, **kwargs)
-
+            response = self._get_session().request(
+                method,
+                url,
+                timeout=self.timeout,
+                **kwargs,
+            )
             if response.status_code == 401:
                 logger.error("Jira auth failed (401) for %s %s", method, path)
                 raise JiraAuthError("Jira authentication failed (401)")
 
             if response.status_code == 429:
-                retry_after = float(response.headers.get("Retry-After", 1))
-                logger.warning("Jira rate limited (429), retry-after=%ss", retry_after)
-                time.sleep(retry_after)
-                raise _RateLimitedTransient()
+                retry_after = response.headers.get("Retry-After", "1")
+                try:
+                    retry_after = max(0.0, float(retry_after))
+                except (TypeError, ValueError):
+                    retry_after = 1.0
+
+                logger.warning(
+                    "Jira rate limited (429), retry-after=%ss",
+                    retry_after,
+                )
+                raise _RateLimitedTransient(retry_after)
 
             if 500 <= response.status_code < 600:
                 logger.warning("Jira server error (%s) for %s %s", response.status_code, method, path)
@@ -378,7 +455,7 @@ class JiraClient:
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = {
                 executor.submit(
-                    self.fetch_active_sprint,
+                    self._fetch_board_worker,
                     board_id,
                     include_issues,
                 ): board_id
@@ -437,8 +514,11 @@ class JiraClient:
 
 
 class _RateLimitedTransient(Exception):
-    """Internal signal: retry after a 429 (already slept for Retry-After)."""
+    """Internal signal indicating Jira returned HTTP 429."""
 
+    def __init__(self, retry_after: float = 1.0):
+        self.retry_after = retry_after
+        super().__init__("Jira rate limit exceeded")
 
 class _ServerErrorTransient(Exception):
     def __init__(self, status_code: int):

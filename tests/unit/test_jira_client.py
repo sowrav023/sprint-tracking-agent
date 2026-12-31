@@ -6,6 +6,7 @@ Adjust the import path below once jira_client.py lives in the repo.
 """
 from src.models import SprintState
 import logging
+import requests
 
 import pytest
 import responses  # pip install responses (or swap for requests-mock)
@@ -306,6 +307,77 @@ def test_multi_board_fetch_isolates_failures(client):
 
     assert results["BAD"] is None
 
+@responses.activate
+def test_worker_session_is_closed_after_board_fetch(client, monkeypatch):
+    closed_sessions = []
+
+    original_close = requests.Session.close
+
+    def track_close(session):
+        closed_sessions.append(session)
+        original_close(session)
+
+    monkeypatch.setattr(
+        requests.Session,
+        "close",
+        track_close,
+    )
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/agile/1.0/board/GOOD/sprint",
+        json={
+            "values": [{
+                "id": 1,
+                "name": "Sprint 1",
+                "state": "active",
+                "startDate": "2026-12-01T00:00:00.000Z",
+                "endDate": "2026-12-14T00:00:00.000Z",
+            }]
+        },
+        status=200,
+    )
+
+    results = client.fetch_all_boards(
+        ["GOOD"],
+        max_workers=1,
+        include_issues=False,
+    )
+
+    assert results["GOOD"] is not None
+    assert len(closed_sessions) == 1
+
+@responses.activate
+def test_worker_session_is_closed_after_failed_board_fetch(client, monkeypatch):
+    closed_sessions = []
+
+    original_close = requests.Session.close
+
+    def track_close(session):
+        closed_sessions.append(session)
+        original_close(session)
+
+    monkeypatch.setattr(
+        requests.Session,
+        "close",
+        track_close,
+    )
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/agile/1.0/board/BAD/sprint",
+        json={"errorMessages": ["Unauthorized"]},
+        status=401,
+    )
+
+    results = client.fetch_all_boards(
+        ["BAD"],
+        max_workers=1,
+        include_issues=False,
+    )
+
+    assert results["BAD"] is None
+    assert len(closed_sessions) == 1
 
 def test_https_required():
     with pytest.raises(ValueError):
@@ -328,3 +400,121 @@ def test_token_never_logged(client, caplog):
     with pytest.raises(JiraAuthError):
         client.fetch_active_sprint("PROJ")
     assert TOKEN not in caplog.text
+
+@responses.activate
+def test_retry_on_connection_timeout_then_success(client, monkeypatch):
+    import requests
+
+    sleep_calls = []
+    monkeypatch.setattr(
+        "src.data_collection.jira_client.time.sleep",
+        lambda delay: sleep_calls.append(delay),
+    )
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/agile/1.0/board/PROJ/sprint",
+        body=requests.exceptions.Timeout("Temporary timeout"),
+    )
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/agile/1.0/board/PROJ/sprint",
+        json={
+    "values": [{
+        "id": 1,
+        "name": "Sprint 1",
+        "state": "active",
+        "startDate": "2026-12-01T09:00:00.000Z",
+        "endDate": "2026-12-14T18:00:00.000Z",
+        "originBoardId": 1
+    }]
+        },
+        status=200,
+    )
+
+    sprint = client.fetch_active_sprint(
+        "PROJ",
+        include_issues=False,
+    )
+
+    assert sprint.id == "1"
+    assert len(sleep_calls) == 1
+
+@responses.activate
+def test_rate_limit_respects_retry_after(client, monkeypatch):
+    sleep_calls = []
+
+    monkeypatch.setattr(
+        "src.data_collection.jira_client.time.sleep",
+        lambda delay: sleep_calls.append(delay),
+    )
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/agile/1.0/board/PROJ/sprint",
+        json={},
+        status=429,
+        headers={"Retry-After": "5"},
+    )
+
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/rest/agile/1.0/board/PROJ/sprint",
+        json={
+            "values": [{
+                "id": 1,
+                "name": "Sprint 1",
+                "state": "active",
+                "startDate": "2026-12-01T09:00:00.000Z",
+                "endDate": "2026-12-14T18:00:00.000Z",
+                "originBoardId": 1,
+            }]
+        },
+        status=200,
+    )
+
+    sprint = client.fetch_active_sprint("PROJ", include_issues=False)
+
+    assert sprint.id == "1"
+    assert sleep_calls == [5.0]
+
+def test_each_thread_gets_its_own_session(client):
+    import threading
+
+    sessions = []
+    lock = threading.Lock()
+    barrier = threading.Barrier(2)
+
+    def get_session():
+        barrier.wait()
+        session = client._get_session()
+
+        with lock:
+            sessions.append(session)
+
+        client._close_thread_session()
+
+    threads = [
+        threading.Thread(target=get_session)
+        for _ in range(2)
+    ]
+
+    for thread in threads:
+        thread.start()
+
+    for thread in threads:
+        thread.join()
+
+    assert len(sessions) == 2
+    assert sessions[0] is not sessions[1]
+    assert sessions[0] is not None
+    assert sessions[1] is not None
+
+def test_close_closes_main_session(client):
+    session = client.session
+
+    client.close()
+
+    assert session is not None
+    assert client.session is None
